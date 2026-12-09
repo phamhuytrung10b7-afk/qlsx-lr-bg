@@ -99,6 +99,7 @@ import {
   getLocalStorageUsage,
   optimizeLocalStorage,
 } from "./storage";
+import { parseSystemExcelBackup, ParsedBackupBundle } from "./backupUtils";
 
 function stableNumberMapEq(
   a?: Record<string, number> | null,
@@ -3715,13 +3716,34 @@ export function useAppLogic() {
   }, [selectedYear, selectedMonth, filterDivision, kpis, productionLogs, displayMetrics]);
 
   // =========================================================================
-  // SYSTEM DATA BACKUP & RESTORE (SUPPORTS JSON & 11-SHEET EXCEL + OVERWRITE/REPLACE)
+  // SYSTEM DATA BACKUP & RESTORE (SUPPORTS JSON & MULTI-FORMAT EXCEL + AUTO-PUSH SUPABASE)
   // =========================================================================
   const [restoreMode, setRestoreMode] = useState<"merge" | "overwrite" | "replace">("overwrite");
+  const [isRestoringBackup, setIsRestoringBackup] = useState(false);
+  const [restoreSummary, setRestoreSummary] = useState<{ ok: boolean; text: string } | null>(null);
 
   const handleExportFullBackup = useCallback(() => {
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(productionLogs), "1_NhatKyCa");
+    const serialLogs = productionLogs.map((l) => ({
+      ...l,
+      hourlyActuals: JSON.stringify(compactNumberMap(l.hourlyActuals)),
+      hourlyOfficialWorkers: JSON.stringify(compactNumberMap(l.hourlyOfficialWorkers)),
+      hourlySeasonalWorkers: JSON.stringify(compactNumberMap(l.hourlySeasonalWorkers)),
+    }));
+    const compactedPlan = compactMonthlyPlan(monthlyPlan);
+    const planRows: { ym: string; productId: string; day: number; qty: number }[] = [];
+    Object.entries(compactedPlan).forEach(([ym, prodMap]) => {
+      Object.entries(prodMap || {}).forEach(([productId, dayMap]) => {
+        Object.entries(dayMap || {}).forEach(([dayStr, qty]) => {
+          const day = Number(dayStr);
+          if (Number.isFinite(day) && Number(qty) > 0) {
+            planRows.push({ ym, productId, day, qty: Number(qty) });
+          }
+        });
+      });
+    });
+
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(serialLogs), "1_NhatKyCa");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(products), "2_SanPham");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(workers), "3_NhanSu");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(attendanceLogs), "4_DiemDanhQR");
@@ -3738,8 +3760,11 @@ export function useAppLogic() {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(weeklyScrap), "9_ScrapTuan");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(declaredImeis), "10_IMEI_KhaiBao");
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(scannedImeis), "11_IMEI_DaQuet");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(planRows), "12_KHSX_Thang");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(monthlyDclrError), "13_LoiDCLR_Thang");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(weeklyDclrError), "14_LoiDCLR_Tuan");
     XLSX.writeFile(wb, `Sunhouse_MES_FullBackup_${todayStr}.xlsx`);
-    showToastSuccess("Đã xuất file Excel sao lưu 11 sheet đầy đủ!");
+    showToastSuccess("Đã xuất file Excel sao lưu đầy đủ toàn bộ dữ liệu (14 sheet)!");
   }, [
     productionLogs,
     products,
@@ -3750,6 +3775,9 @@ export function useAppLogic() {
     monthlyTargets,
     monthlyScrap,
     weeklyScrap,
+    monthlyDclrError,
+    weeklyDclrError,
+    monthlyPlan,
     declaredImeis,
     scannedImeis,
     todayStr,
@@ -3804,185 +3832,388 @@ export function useAppLogic() {
     showToastSuccess,
   ]);
 
+  const applyBackupAndPushToCloud = useCallback(
+    async (
+      bundle: ParsedBackupBundle,
+      fileTypeLabel: "JSON" | "Excel",
+      isOverwrite: boolean,
+      allSheetNames: string[] = []
+    ) => {
+      const touchedSet = new Set<SyncSectionKey>();
+      if (bundle.workers) touchedSet.add("workers");
+      if (bundle.products) touchedSet.add("products");
+      if (bundle.productionLogs) touchedSet.add("logs");
+      if (bundle.attendanceLogs) touchedSet.add("attendance");
+      if (bundle.monthlyPlan) touchedSet.add("plan");
+      if (bundle.monthlyTargets) touchedSet.add("targets");
+      if (bundle.metrics2025) touchedSet.add("metrics2025");
+      if (bundle.metrics2026) touchedSet.add("metrics2026");
+      if (
+        bundle.monthlyScrap ||
+        bundle.weeklyScrap ||
+        bundle.monthlyDclrError ||
+        bundle.weeklyDclrError
+      ) {
+        touchedSet.add("quality");
+      }
+      if (bundle.declaredImeis || bundle.scannedImeis) {
+        touchedSet.add("imeis");
+      }
+
+      const touched = Array.from(touchedSet);
+      if (touched.length === 0) {
+        const sheetListText =
+          allSheetNames.length > 0
+            ? `Các sheet tìm thấy trong file: ${allSheetNames.join(", ")}.`
+            : "File không chứa dữ liệu hợp lệ.";
+        const msg = `Không nhận diện được bảng dữ liệu nào trong file ${fileTypeLabel}. ${sheetListText}`;
+        setRestoreSummary({ ok: false, text: msg });
+        showToastError(msg);
+        return;
+      }
+
+      // 1. Tính toán các mảng dữ liệu cuối cùng ngay lập tức (tránh React stale closure khi đẩy Supabase)
+      const finalWorkers = bundle.workers
+        ? isOverwrite
+          ? bundle.workers
+          : mergeByKey(prevWorkersRef.current, bundle.workers, (w) => w.id)
+        : null;
+
+      const finalProducts = bundle.products
+        ? deduplicateProductDefinitions(
+            isOverwrite ? bundle.products : [...productsRef.current, ...bundle.products]
+          )
+        : null;
+
+      const finalLogs = bundle.productionLogs
+        ? (isOverwrite
+            ? bundle.productionLogs
+            : mergeByKey(logsRef.current, bundle.productionLogs, (l) => l.id)
+          ).sort((a, b) => b.date.localeCompare(a.date))
+        : null;
+
+      const finalAttendance = bundle.attendanceLogs
+        ? (isOverwrite
+            ? bundle.attendanceLogs
+            : mergeByKey(prevAttRef.current, bundle.attendanceLogs, (a) => a.id)
+          ).sort((a, b) => b.date.localeCompare(a.date))
+        : null;
+
+      const finalPlan = bundle.monthlyPlan
+        ? compactMonthlyPlan(
+            isOverwrite ? bundle.monthlyPlan : { ...prevPlanRef.current, ...bundle.monthlyPlan }
+          )
+        : null;
+
+      const finalTargets = bundle.monthlyTargets
+        ? isOverwrite
+          ? bundle.monthlyTargets
+          : { ...prevTargetsRef.current, ...bundle.monthlyTargets }
+        : null;
+
+      const finalM25 = bundle.metrics2025 || null;
+      const finalM26 = bundle.metrics2026 || null;
+
+      const finalMonthlyScrap = bundle.monthlyScrap || monthlyScrap;
+      const finalWeeklyScrap = bundle.weeklyScrap || weeklyScrap;
+      const finalMonthlyDclr = bundle.monthlyDclrError || monthlyDclrError;
+      const finalWeeklyDclr = bundle.weeklyDclrError || weeklyDclrError;
+
+      const finalDeclaredImeis = bundle.declaredImeis
+        ? isOverwrite
+          ? bundle.declaredImeis
+          : mergeByKey(declaredImeisRef.current, bundle.declaredImeis, (d) => d.imei)
+        : null;
+
+      const finalScannedImeis = bundle.scannedImeis
+        ? isOverwrite
+          ? bundle.scannedImeis
+          : mergeByKey(scannedImeisRef.current, bundle.scannedImeis, (s) => s.id)
+        : null;
+
+      // 2. Cập nhật React State + LocalStorage + Refs dưới cờ isHydratingRef
+      isHydratingRef.current = true;
+      try {
+        if (finalWorkers) {
+          prevWorkersRef.current = finalWorkers;
+          setWorkers(finalWorkers);
+          writeLS(LS_KEYS.WORKERS, finalWorkers);
+        }
+        if (finalProducts) {
+          productsRef.current = finalProducts;
+          setProducts(finalProducts);
+          writeLS(LS_KEYS.PRODUCTS, finalProducts);
+        }
+        if (finalAttendance) {
+          prevAttRef.current = finalAttendance;
+          setAttendanceLogs(finalAttendance);
+          writeLS(LS_KEYS.ATTENDANCE, finalAttendance);
+        }
+        if (finalPlan) {
+          prevPlanRef.current = finalPlan;
+          setMonthlyPlan(finalPlan);
+          writeLS(LS_KEYS.MONTHLY_PLAN, finalPlan);
+        }
+        if (finalTargets) {
+          prevTargetsRef.current = finalTargets;
+          setMonthlyTargets(finalTargets);
+          writeLS(LS_KEYS.MONTHLY_TARGETS, finalTargets);
+        }
+        if (finalM25) {
+          prevM25Ref.current = finalM25;
+          setMetrics2025(finalM25);
+          writeLS(LS_KEYS.METRICS_2025, finalM25);
+        }
+        if (finalM26) {
+          prevM26Ref.current = finalM26;
+          setMetrics2026(finalM26);
+          writeLS(LS_KEYS.METRICS_2026, finalM26);
+        }
+        if (bundle.monthlyScrap) {
+          setMonthlyScrap(bundle.monthlyScrap);
+          writeLS(LS_KEYS.MONTHLY_SCRAP, bundle.monthlyScrap);
+        }
+        if (bundle.weeklyScrap) {
+          setWeeklyScrap(bundle.weeklyScrap);
+          writeLS(LS_KEYS.WEEKLY_SCRAP, bundle.weeklyScrap);
+        }
+        if (bundle.monthlyDclrError) {
+          setMonthlyDclrError(bundle.monthlyDclrError);
+          writeLS(LS_KEYS.MONTHLY_DCLR_ERR, bundle.monthlyDclrError);
+        }
+        if (bundle.weeklyDclrError) {
+          setWeeklyDclrError(bundle.weeklyDclrError);
+          writeLS(LS_KEYS.WEEKLY_DCLR_ERR, bundle.weeklyDclrError);
+        }
+        if (finalDeclaredImeis) {
+          declaredImeisRef.current = finalDeclaredImeis;
+          setDeclaredImeis(finalDeclaredImeis);
+          writeLS(LS_KEYS.DECLARED_IMEIS, finalDeclaredImeis);
+        }
+        if (finalScannedImeis) {
+          scannedImeisRef.current = finalScannedImeis;
+          setScannedImeis(finalScannedImeis);
+          writeLS(LS_KEYS.SCANNED_IMEIS, finalScannedImeis);
+        }
+
+        if (finalLogs) {
+          logsRef.current = finalLogs;
+          setProductionLogs(finalLogs);
+          writeLS(LS_KEYS.LOGS, finalLogs);
+
+          // Đồng bộ lại form Ghi Nhật Ký Ca đang mở để hiển thị ngay dữ liệu vừa khôi phục
+          const activeProds = finalProducts || productsRef.current;
+          const activePlan = finalPlan || prevPlanRef.current;
+          const curDate = formDateRef.current;
+          const curShift = formShiftRef.current;
+          const dayLogs = finalLogs.filter(
+            (l) => l.date === curDate && (!curShift || l.shift === curShift)
+          );
+          if (dayLogs.length > 0) {
+            const ym = curDate.slice(0, 7);
+            const dayNum = parseInt(curDate.split("-")[2], 10);
+            const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
+              id: l.id || `item-${curDate}-${idx}`,
+              productId: l.productId,
+              dailyPlan:
+                l.dailyPlan ??
+                getPlanQtyForProductDay(activePlan, ym, l.productId, dayNum, activeProds),
+              delayedWeeklyQty: l.delayedWeeklyQty,
+              hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
+            }));
+            setFormModelItems(deduplicateFormModelItems(refreshedItems, activeProds));
+
+            const extraSlots: string[] = [];
+            dayLogs.forEach((l) => {
+              if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+            });
+            if (extraSlots.length > 0) {
+              setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
+            }
+          }
+        }
+      } finally {
+        setTimeout(() => {
+          isHydratingRef.current = false;
+        }, 80);
+      }
+
+      const detailParts: string[] = [];
+      if (finalLogs) detailParts.push(`${finalLogs.length} nhật ký ca`);
+      if (finalProducts) detailParts.push(`${finalProducts.length} SP`);
+      if (finalWorkers) detailParts.push(`${finalWorkers.length} nhân sự`);
+      if (finalAttendance) detailParts.push(`${finalAttendance.length} điểm danh`);
+      if (finalPlan) detailParts.push(`KHSX ${Object.keys(finalPlan).length} tháng`);
+      if (finalDeclaredImeis || finalScannedImeis) {
+        detailParts.push(
+          `IMEI ${finalDeclaredImeis?.length ?? 0}/${finalScannedImeis?.length ?? 0}`
+        );
+      }
+      if (finalM25) detailParts.push(`LS 2025`);
+      if (finalM26) detailParts.push(`LS 2026`);
+      if (finalTargets) detailParts.push(`Mục tiêu`);
+      if (touchedSet.has("quality")) detailParts.push(`Chất lượng/Scrap`);
+      const statsText = detailParts.join(", ");
+
+      // 3. Tự động đẩy trực tiếp lên Supabase Cloud nếu đã cấu hình
+      if (!isSupabaseConfigured) {
+        const nextDirty: DirtySyncState = {
+          ...EMPTY_DIRTY_STATE,
+          sections: touched,
+        };
+        setDirtyState(nextDirty);
+        writeDirtyState(nextDirty);
+        const msg = `Đã khôi phục ${touched.length} nhóm dữ liệu (${statsText}) vào máy cục bộ. Cấu hình Supabase để đẩy lên Cloud.`;
+        setRestoreSummary({ ok: true, text: msg });
+        showToastSuccess(msg);
+        return;
+      }
+
+      setIsRestoringBackup(true);
+      setSyncStatus("syncing");
+      setSyncMessage("Đang đẩy dữ liệu vừa khôi phục lên Supabase Cloud...");
+      try {
+        const pushTasks: Promise<void>[] = [];
+        if (finalWorkers) pushTasks.push(saveAllWorkers(finalWorkers));
+        if (finalAttendance && finalAttendance.length > 0) {
+          pushTasks.push(upsertAttendanceDelta(finalAttendance));
+        }
+        if (finalProducts) pushTasks.push(saveProducts(finalProducts));
+        if (finalLogs) pushTasks.push(saveProductionLogs(finalLogs));
+        if (finalPlan) pushTasks.push(saveMonthlyPlan(finalPlan));
+        if (finalTargets) pushTasks.push(saveMonthlyTargets(finalTargets));
+        if (finalM25) pushTasks.push(saveMonthlyMetrics(2025, finalM25));
+        if (finalM26) pushTasks.push(saveMonthlyMetrics(2026, finalM26));
+        if (touchedSet.has("quality")) {
+          pushTasks.push(
+            saveQualityReports({
+              monthlyScrap: finalMonthlyScrap,
+              weeklyScrap: finalWeeklyScrap,
+              monthlyDclrError: finalMonthlyDclr,
+              weeklyDclrError: finalWeeklyDclr,
+            })
+          );
+        }
+        if (finalDeclaredImeis || finalScannedImeis) {
+          pushTasks.push(
+            (async () => {
+              if (isOverwrite && bundle.declaredImeis) {
+                await clearImeiRecordsByType("declared");
+              }
+              if (isOverwrite && bundle.scannedImeis) {
+                await clearImeiRecordsByType("scanned");
+              }
+              await upsertImeiRecordsDelta(finalDeclaredImeis || [], finalScannedImeis || []);
+            })()
+          );
+        }
+
+        await Promise.all(pushTasks);
+
+        const nowIso = new Date().toISOString();
+        const nextCursors: TableSyncCursors = { ...tableCursorsRef.current };
+        touched.forEach((sec) => {
+          nextCursors[sec] = nowIso;
+        });
+        tableCursorsRef.current = nextCursors;
+        writeTableCursors(nextCursors);
+
+        setDirtyState(EMPTY_DIRTY_STATE);
+        writeDirtyState(EMPTY_DIRTY_STATE);
+
+        const nowLabel = new Date().toLocaleTimeString("vi-VN");
+        setLastSyncAt(nowLabel);
+        writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+        setSyncStatus("synced");
+        setSyncMessage(`Đã khôi phục & đẩy ${touched.length} nhóm dữ liệu lên Supabase lúc ${nowLabel}`);
+
+        const okMsg = `Khôi phục file ${fileTypeLabel} (${isOverwrite ? "Ghi đè" : "Hợp nhất"}) & đẩy thành công lên Supabase: ${statsText}.`;
+        setRestoreSummary({ ok: true, text: okMsg });
+        showToastSuccess(okMsg);
+      } catch (e: any) {
+        const friendly = formatSupabaseError(e, "Lỗi đẩy dữ liệu khôi phục lên Supabase");
+        const nextDirty: DirtySyncState = {
+          ...EMPTY_DIRTY_STATE,
+          sections: touched,
+        };
+        setDirtyState(nextDirty);
+        writeDirtyState(nextDirty);
+        setSyncStatus("error");
+        setSyncMessage(friendly);
+        const warnMsg = `Đã nạp dữ liệu vào máy (${statsText}), nhưng đẩy lên Supabase gặp lỗi: ${friendly}`;
+        setRestoreSummary({ ok: false, text: warnMsg });
+        showToastError(warnMsg);
+      } finally {
+        setIsRestoringBackup(false);
+        setStorageInfo(getLocalStorageUsage());
+      }
+    },
+    [
+      monthlyScrap,
+      weeklyScrap,
+      monthlyDclrError,
+      weeklyDclrError,
+      showToastSuccess,
+      showToastError,
+    ]
+  );
+
   const handleImportFullBackup = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
       const isOverwrite = restoreMode === "overwrite" || restoreMode === "replace";
       const reader = new FileReader();
+      setRestoreSummary(null);
 
       if (file.name.toLowerCase().endsWith(".json")) {
-        reader.onload = (evt) => {
+        reader.onload = async (evt) => {
           try {
             const parsed = JSON.parse(String(evt.target?.result || "{}"));
             const d = parsed.data || parsed;
-            const touched: SyncSectionKey[] = [];
-
-            if (Array.isArray(d.workers)) {
-              setWorkers((prev) => {
-                if (isOverwrite) return d.workers;
-                const map = new Map(prev.map((x) => [x.id, x]));
-                d.workers.forEach((x: Worker) => map.set(x.id, x));
-                return Array.from(map.values());
-              });
-              touched.push("workers");
-            }
-            if (Array.isArray(d.products)) {
-              setProducts((prev) =>
-                deduplicateProductDefinitions(isOverwrite ? d.products : [...prev, ...d.products])
-              );
-              touched.push("products");
-            }
-            if (Array.isArray(d.productionLogs)) {
-              setProductionLogs((prev) => {
-                if (isOverwrite) return d.productionLogs;
-                const map = new Map(prev.map((x) => [x.id, x]));
-                d.productionLogs.forEach((x: ProductionLog) => map.set(x.id, x));
-                return Array.from(map.values());
-              });
-              touched.push("logs");
-            }
-            if (Array.isArray(d.attendanceLogs)) {
-              setAttendanceLogs((prev) => {
-                if (isOverwrite) return d.attendanceLogs;
-                const map = new Map(prev.map((x) => [x.id, x]));
-                d.attendanceLogs.forEach((x: AttendanceRecord) => map.set(x.id, x));
-                return Array.from(map.values());
-              });
-              touched.push("attendance");
-            }
-            if (d.monthlyPlan && typeof d.monthlyPlan === "object") {
-              setMonthlyPlan((prev) => (isOverwrite ? d.monthlyPlan : { ...prev, ...d.monthlyPlan }));
-              touched.push("plan");
-            }
-            if (d.monthlyTargets && typeof d.monthlyTargets === "object") {
-              setMonthlyTargets((prev) =>
-                isOverwrite ? d.monthlyTargets : { ...prev, ...d.monthlyTargets }
-              );
-              touched.push("targets");
-            }
-            if (Array.isArray(d.metrics2025)) {
-              setMetrics2025(d.metrics2025);
-              touched.push("metrics2025");
-            }
-            if (Array.isArray(d.metrics2026)) {
-              setMetrics2026(d.metrics2026);
-              touched.push("metrics2026");
-            }
-            if (Array.isArray(d.monthlyScrap)) {
-              setMonthlyScrap(d.monthlyScrap);
-              touched.push("quality");
-            }
-            if (Array.isArray(d.weeklyScrap)) {
-              setWeeklyScrap(d.weeklyScrap);
-              touched.push("quality");
-            }
-            if (Array.isArray(d.monthlyDclrError)) {
-              setMonthlyDclrError(d.monthlyDclrError);
-              touched.push("quality");
-            }
-            if (Array.isArray(d.weeklyDclrError)) {
-              setWeeklyDclrError(d.weeklyDclrError);
-              touched.push("quality");
-            }
-            if (Array.isArray(d.declaredImeis)) {
-              setDeclaredImeis((prev) =>
-                isOverwrite ? d.declaredImeis : [...prev, ...d.declaredImeis]
-              );
-              touched.push("imeis");
-            }
-            if (Array.isArray(d.scannedImeis)) {
-              setScannedImeis((prev) =>
-                isOverwrite ? d.scannedImeis : [...prev, ...d.scannedImeis]
-              );
-              touched.push("imeis");
-            }
-
-            touched.forEach((sec) => markDirty(sec));
-            showToastSuccess(
-              `Đã khôi phục dữ liệu JSON (${isOverwrite ? "Ghi đè" : "Hợp nhất"})! Bấm Đồng bộ để đẩy lên Cloud.`
-            );
+            const bundle: ParsedBackupBundle = {
+              workers: Array.isArray(d.workers) ? d.workers : undefined,
+              attendanceLogs: Array.isArray(d.attendanceLogs) ? d.attendanceLogs : undefined,
+              products: Array.isArray(d.products) ? d.products : undefined,
+              productionLogs: Array.isArray(d.productionLogs) ? d.productionLogs : undefined,
+              monthlyPlan:
+                d.monthlyPlan && typeof d.monthlyPlan === "object"
+                  ? compactMonthlyPlan(d.monthlyPlan)
+                  : undefined,
+              monthlyTargets:
+                d.monthlyTargets && typeof d.monthlyTargets === "object"
+                  ? d.monthlyTargets
+                  : undefined,
+              metrics2025: Array.isArray(d.metrics2025) ? d.metrics2025 : undefined,
+              metrics2026: Array.isArray(d.metrics2026) ? d.metrics2026 : undefined,
+              monthlyScrap: Array.isArray(d.monthlyScrap) ? d.monthlyScrap : undefined,
+              weeklyScrap: Array.isArray(d.weeklyScrap) ? d.weeklyScrap : undefined,
+              monthlyDclrError: Array.isArray(d.monthlyDclrError) ? d.monthlyDclrError : undefined,
+              weeklyDclrError: Array.isArray(d.weeklyDclrError) ? d.weeklyDclrError : undefined,
+              declaredImeis: Array.isArray(d.declaredImeis) ? d.declaredImeis : undefined,
+              scannedImeis: Array.isArray(d.scannedImeis) ? d.scannedImeis : undefined,
+              matchedSheets: ["JSON"],
+              unmatchedSheets: [],
+            };
+            await applyBackupAndPushToCloud(bundle, "JSON", isOverwrite);
           } catch (err: any) {
-            showToastError(err?.message || "Lỗi đọc file sao lưu JSON");
+            const msg = err?.message || "Lỗi đọc file sao lưu JSON";
+            setRestoreSummary({ ok: false, text: msg });
+            showToastError(msg);
           }
         };
         reader.readAsText(file);
       } else {
-        reader.onload = (evt) => {
+        reader.onload = async (evt) => {
           try {
             const data = new Uint8Array(evt.target?.result as ArrayBuffer);
             const wb = XLSX.read(data, { type: "array" });
-            const readSheet = <T,>(name: string): T[] | null => {
-              const ws = wb.Sheets[name];
-              return ws ? XLSX.utils.sheet_to_json<T>(ws) : null;
-            };
-            const logsSheet = readSheet<ProductionLog>("1_NhatKyCa");
-            const prodSheet = readSheet<ProductDefinition>("2_SanPham");
-            const workerSheet = readSheet<Worker>("3_NhanSu");
-            const attSheet = readSheet<AttendanceRecord>("4_DiemDanhQR");
-            const m25Sheet = readSheet<MonthlyMetric>("5_LichSu2025");
-            const m26Sheet = readSheet<MonthlyMetric>("6_LichSu2026");
-            const targetSheet = readSheet<{ key: string; target: number }>("7_MucTieu");
-            const mScrapSheet = readSheet<MonthlyScrapReport>("8_ScrapThang");
-            const wScrapSheet = readSheet<WeeklyScrapReport>("9_ScrapTuan");
-            const declSheet = readSheet<DeclaredImeiRecord>("10_IMEI_KhaiBao");
-            const scanSheet = readSheet<ScannedImeiRecord>("11_IMEI_DaQuet");
-
-            if (logsSheet) {
-              setProductionLogs((prev) => (isOverwrite ? logsSheet : [...prev, ...logsSheet]));
-              markDirty("logs");
-            }
-            if (prodSheet) {
-              setProducts((prev) =>
-                deduplicateProductDefinitions(isOverwrite ? prodSheet : [...prev, ...prodSheet])
-              );
-              markDirty("products");
-            }
-            if (workerSheet) {
-              setWorkers((prev) => (isOverwrite ? workerSheet : [...prev, ...workerSheet]));
-              markDirty("workers");
-            }
-            if (attSheet) {
-              setAttendanceLogs((prev) => (isOverwrite ? attSheet : [...prev, ...attSheet]));
-              markDirty("attendance");
-            }
-            if (m25Sheet) {
-              setMetrics2025(m25Sheet);
-              markDirty("metrics2025");
-            }
-            if (m26Sheet) {
-              setMetrics2026(m26Sheet);
-              markDirty("metrics2026");
-            }
-            if (targetSheet) {
-              const targetObj: Record<string, number> = {};
-              targetSheet.forEach((r) => {
-                if (r.key) targetObj[r.key] = Number(r.target) || 110;
-              });
-              setMonthlyTargets((prev) => (isOverwrite ? targetObj : { ...prev, ...targetObj }));
-              markDirty("targets");
-            }
-            if (mScrapSheet) {
-              setMonthlyScrap(mScrapSheet);
-              markDirty("quality");
-            }
-            if (wScrapSheet) {
-              setWeeklyScrap(wScrapSheet);
-              markDirty("quality");
-            }
-            if (declSheet) {
-              setDeclaredImeis((prev) => (isOverwrite ? declSheet : [...prev, ...declSheet]));
-              markDirty("imeis");
-            }
-            if (scanSheet) {
-              setScannedImeis((prev) => (isOverwrite ? scanSheet : [...prev, ...scanSheet]));
-              markDirty("imeis");
-            }
-            showToastSuccess(
-              `Đã khôi phục dữ liệu từ file Excel (${isOverwrite ? "Ghi đè" : "Hợp nhất"})!`
-            );
+            const bundle = parseSystemExcelBackup(wb, productsRef.current);
+            await applyBackupAndPushToCloud(bundle, "Excel", isOverwrite, wb.SheetNames);
           } catch (err: any) {
-            showToastError(err?.message || "Lỗi đọc file sao lưu Excel");
+            const msg = err?.message || "Lỗi đọc file sao lưu Excel";
+            setRestoreSummary({ ok: false, text: msg });
+            showToastError(msg);
           }
         };
         reader.readAsArrayBuffer(file);
@@ -3990,7 +4221,7 @@ export function useAppLogic() {
 
       e.target.value = "";
     },
-    [restoreMode, markDirty, showToastSuccess, showToastError]
+    [restoreMode, applyBackupAndPushToCloud, showToastError]
   );
 
   return {
@@ -4235,6 +4466,8 @@ export function useAppLogic() {
     handleImportFullBackup,
     restoreMode,
     setRestoreMode,
+    isRestoringBackup,
+    restoreSummary,
     deletePlanModal,
     setDeletePlanModal,
     isAddPlanModalOpen,

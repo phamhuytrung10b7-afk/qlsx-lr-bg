@@ -341,6 +341,8 @@ export default function App() {
     handleImportFullBackup,
     restoreMode,
     setRestoreMode,
+    isRestoringBackup,
+    restoreSummary,
     deletePlanModal,
     setDeletePlanModal,
     isAddPlanModalOpen,
@@ -1022,6 +1024,8 @@ export default function App() {
               handleImportFullBackup={handleImportFullBackup}
               restoreMode={restoreMode}
               setRestoreMode={setRestoreMode}
+              isRestoringBackup={isRestoringBackup}
+              restoreSummary={restoreSummary}
               syncEntireSystem={syncTwoWay}
               pushDirtyToSupabase={pushDirtyToSupabase}
               pushAllDataToSupabase={pushAllDataToSupabase}

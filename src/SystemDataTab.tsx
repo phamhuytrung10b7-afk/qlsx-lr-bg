@@ -23,6 +23,8 @@ export const SystemDataTab = ({
   handleImportFullBackup,
   restoreMode,
   setRestoreMode,
+  isRestoringBackup = false,
+  restoreSummary = null,
   syncEntireSystem,
   pushDirtyToSupabase,
   pushAllDataToSupabase,
@@ -364,7 +366,7 @@ export const SystemDataTab = ({
             </div>
 
             {/* Import / Restore Section */}
-            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 hover:border-slate-300 transition-colors">
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-6 hover:border-slate-300 transition-colors space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-6">
                 <div className="space-y-2">
                   <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
@@ -372,16 +374,27 @@ export const SystemDataTab = ({
                     Khôi Phục Dữ Liệu Từ File Ngoại Tuyến (.xlsx, .xls, .json)
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
-                    Hỗ trợ khôi phục từ cả file JSON toàn phần lẫn file Excel 11 sheet xuất ra từ hệ thống. Sau khi khôi phục, bấm <strong>"Đẩy thay đổi"</strong> hoặc <strong>"Đồng bộ 2 chiều"</strong> để lưu lên Supabase.
+                    Hỗ trợ tự động nhận diện cả file JSON lẫn các file Excel sao lưu từ phiên bản offline cũ (mọi tên sheet / dòng tiêu đề). Sau khi khôi phục vào máy, hệ thống sẽ <strong>tự động đẩy trực tiếp toàn bộ dữ liệu lên Supabase Cloud</strong>.
                   </p>
                 </div>
                 <div className="flex flex-col gap-2 shrink-0 self-start sm:self-auto">
-                  <label className="px-5 py-3 bg-amber-600 hover:bg-amber-700 text-white rounded-xl font-bold transition shadow-sm flex items-center justify-center gap-2 cursor-pointer">
-                    <Upload className="w-5 h-5" />
-                    Chọn File Khôi Phục
+                  <label
+                    className={`px-5 py-3 text-white rounded-xl font-bold transition shadow-sm flex items-center justify-center gap-2 ${
+                      isRestoringBackup
+                        ? 'bg-amber-500 cursor-wait opacity-85'
+                        : 'bg-amber-600 hover:bg-amber-700 cursor-pointer'
+                    }`}
+                  >
+                    {isRestoringBackup ? (
+                      <RefreshCw className="w-5 h-5 animate-spin" />
+                    ) : (
+                      <Upload className="w-5 h-5" />
+                    )}
+                    {isRestoringBackup ? 'Đang nạp & đẩy Supabase...' : 'Chọn File Khôi Phục'}
                     <input
                       type="file"
                       accept=".xlsx, .xls, .json"
+                      disabled={isRestoringBackup}
                       onChange={handleImportFullBackup}
                       className="hidden"
                     />
@@ -389,6 +402,23 @@ export const SystemDataTab = ({
                   <span className="text-xs text-center text-slate-500 font-medium">Chế độ: {restoreMode === 'merge' ? 'Hợp nhất dữ liệu' : 'Ghi đè hoàn toàn'}</span>
                 </div>
               </div>
+
+              {restoreSummary && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs font-medium flex items-start gap-2.5 ${
+                    restoreSummary.ok
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                  }`}
+                >
+                  {restoreSummary.ok ? (
+                    <CheckCircle className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <Info className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <span className="leading-relaxed">{restoreSummary.text}</span>
+                </div>
+              )}
             </div>
 
             {/* Export / Backup Section */}
@@ -400,17 +430,17 @@ export const SystemDataTab = ({
                     Xuất File Sao Lưu Ngoại Tuyến (Backup Excel / JSON)
                   </h3>
                   <p className="text-sm text-slate-600 leading-relaxed max-w-xl">
-                    Tải về file Excel (11 Sheet) hoặc file JSON nguyên bản để lưu trữ dự phòng hoặc chia sẻ.
+                    Tải về file Excel (14 Sheet đầy đủ dữ liệu theo giờ, KHSX &amp; Lỗi DCLR) hoặc file JSON nguyên bản để lưu trữ dự phòng.
                   </p>
                 </div>
                 <div className="flex flex-wrap sm:flex-nowrap gap-3 shrink-0 self-start sm:self-auto">
                   <button
                     onClick={handleExportFullBackup}
                     className="px-5 py-3 bg-sky-600 hover:bg-sky-700 text-white rounded-xl font-bold transition shadow-sm flex items-center gap-2 cursor-pointer whitespace-nowrap"
-                    title="Xuất file Excel gồm 11 sheet đầy đủ"
+                    title="Xuất file Excel gồm 14 sheet đầy đủ"
                   >
                     <FileSpreadsheet className="w-5 h-5" />
-                    Xuất Excel (11 Sheet)
+                    Xuất Excel (14 Sheet)
                   </button>
                   {handleExportJsonBackup && (
                     <button
