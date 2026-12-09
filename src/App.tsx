@@ -354,6 +354,7 @@ export default function App() {
     dirtyCount,
     lastSyncAt,
     refreshFromCloud,
+    refreshPersonnelFromCloud,
     syncTwoWay,
     pushDirtyToSupabase,
     handleSaveAndPushProductionResult,
@@ -995,6 +996,7 @@ export default function App() {
               workers={workers}
               setWorkers={setWorkers}
               fetchWorkers={fetchWorkers}
+              refreshPersonnelFromCloud={refreshPersonnelFromCloud}
               attendanceLogs={attendanceLogs}
               setAttendanceLogs={setAttendanceLogs}
               syncTwoWay={syncTwoWay}
@@ -1029,7 +1031,8 @@ export default function App() {
               dirtyCount={dirtyCount}
               lastSyncAt={lastSyncAt}
               isSupabaseConfigured={isSupabaseConfigured}
-              refreshFromCloud={() => refreshFromCloud(false)}
+              refreshFromCloud={() => refreshFromCloud(false, false)}
+              refreshFullFromCloud={() => refreshFromCloud(false, true)}
               productionLogs={productionLogs}
               products={products}
               workers={workers}

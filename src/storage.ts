@@ -30,6 +30,7 @@ export const LS_KEYS = {
   WEEKLY_DCLR_ERR: 'sunhouse_weekly_dclr_err_v1',
   DIRTY_STATE: 'sunhouse_dirty_sync_v1',
   LAST_SYNC_AT: 'sunhouse_last_sync_at_v1',
+  TABLE_CURSORS: 'sunhouse_table_sync_cursors_v1',
 };
 
 export type SyncSectionKey =
@@ -43,6 +44,28 @@ export type SyncSectionKey =
   | 'metrics2026'
   | 'imeis'
   | 'quality';
+
+export type TableSyncCursors = Record<SyncSectionKey, string | null>;
+
+export const EMPTY_TABLE_CURSORS: TableSyncCursors = {
+  workers: null,
+  attendance: null,
+  products: null,
+  logs: null,
+  plan: null,
+  targets: null,
+  metrics2025: null,
+  metrics2026: null,
+  imeis: null,
+  quality: null,
+};
+
+export interface WatermarkEntry {
+  max_at: string | null;
+  cnt?: number;
+}
+
+export type SyncWatermarkMap = Partial<Record<SyncSectionKey, WatermarkEntry>>;
 
 export interface DirtySyncState {
   sections: SyncSectionKey[];
@@ -114,6 +137,120 @@ export function writeDirtyState(state: DirtySyncState): void {
   writeLS(LS_KEYS.DIRTY_STATE, state);
 }
 
+export function readTableCursors(): TableSyncCursors {
+  const raw = readLS<Partial<TableSyncCursors>>(LS_KEYS.TABLE_CURSORS, EMPTY_TABLE_CURSORS);
+  return {
+    workers: raw.workers ?? null,
+    attendance: raw.attendance ?? null,
+    products: raw.products ?? null,
+    logs: raw.logs ?? null,
+    plan: raw.plan ?? null,
+    targets: raw.targets ?? null,
+    metrics2025: raw.metrics2025 ?? null,
+    metrics2026: raw.metrics2026 ?? null,
+    imeis: raw.imeis ?? null,
+    quality: raw.quality ?? null,
+  };
+}
+
+export function writeTableCursors(cursors: TableSyncCursors): void {
+  writeLS(LS_KEYS.TABLE_CURSORS, cursors);
+}
+
+// =========================================================================
+// COMPACTION & MERGE HELPERS (GIẢM DUNG LƯỢNG DB & EGRESS)
+// =========================================================================
+
+// Loại bỏ giá trị 0 / rỗng trong map khung giờ để giảm 50-70% dung lượng JSONB
+export function compactNumberMap(map?: Record<string, number> | null): Record<string, number> {
+  if (!map || typeof map !== 'object') return {};
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(map)) {
+    const num = Number(v);
+    if (Number.isFinite(num) && num > 0) {
+      out[k] = num;
+    }
+  }
+  return out;
+}
+
+// Loại bỏ ngày có kế hoạch = 0 khỏi JSONB KHSX tháng
+export function compactMonthlyPlan(
+  plan?: Record<string, Record<string, Record<number, number>>> | null
+): Record<string, Record<string, Record<number, number>>> {
+  if (!plan || typeof plan !== 'object') return {};
+  const result: Record<string, Record<string, Record<number, number>>> = {};
+  for (const [ym, prodMap] of Object.entries(plan)) {
+    if (!prodMap || typeof prodMap !== 'object') continue;
+    const cleanProdMap: Record<string, Record<number, number>> = {};
+    for (const [prodId, dayMap] of Object.entries(prodMap)) {
+      if (!dayMap || typeof dayMap !== 'object') continue;
+      const cleanDayMap: Record<number, number> = {};
+      for (const [dKey, val] of Object.entries(dayMap)) {
+        const num = Number(val);
+        const dayNum = Number(dKey);
+        if (Number.isFinite(num) && num > 0 && Number.isFinite(dayNum)) {
+          cleanDayMap[dayNum] = num;
+        }
+      }
+      if (Object.keys(cleanDayMap).length > 0) {
+        cleanProdMap[prodId] = cleanDayMap;
+      }
+    }
+    if (Object.keys(cleanProdMap).length > 0) {
+      result[ym] = cleanProdMap;
+    }
+  }
+  return result;
+}
+
+export function mergeByKey<T>(existing: T[], incoming: T[], getKey: (item: T) => string): T[] {
+  if (incoming.length === 0) return existing;
+  const map = new Map<string, T>();
+  for (const item of existing) {
+    map.set(getKey(item), item);
+  }
+  for (const item of incoming) {
+    map.set(getKey(item), item);
+  }
+  return Array.from(map.values());
+}
+
+function getMaxUpdatedAt(rows: any[], fallback: string | null = null): string | null {
+  let maxVal = fallback;
+  let maxMs = fallback ? Date.parse(fallback) : -Infinity;
+  for (const row of rows) {
+    if (!row?.updated_at) continue;
+    const ms = Date.parse(String(row.updated_at));
+    if (Number.isFinite(ms) && ms > maxMs) {
+      maxMs = ms;
+      maxVal = String(row.updated_at);
+    }
+  }
+  return maxVal;
+}
+
+// Helper: Phân trang tự động vượt giới hạn 1,000 dòng mặc định của PostgREST
+async function fetchAllPages(
+  buildPageQuery: (from: number, to: number) => PromiseLike<{ data: any[] | null; error: any }>,
+  tableName: string
+): Promise<any[]> {
+  const PAGE_SIZE = 1000;
+  const allRows: any[] = [];
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await buildPageQuery(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`[${tableName}] ${error.message}`);
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+
+  return allRows;
+}
+
 // Helper: Upsert theo từng lô (200 dòng/request) để không vượt giới hạn payload của Supabase Free Tier
 async function upsertInChunks(table: string, rows: any[], chunkSize = 200): Promise<void> {
   if (!supabase || !isSupabaseConfigured || rows.length === 0) return;
@@ -131,6 +268,32 @@ async function deleteInChunks(table: string, ids: string[], chunkSize = 200): Pr
     const chunk = ids.slice(i, i + chunkSize);
     const { error } = await supabase.from(table).delete().in('id', chunk);
     if (error) throw new Error(`[${table} delete] ${error.message}`);
+  }
+}
+
+// =========================================================================
+// WATERMARK CHECK (1-QUERY KIỂM TRA THAY ĐỔI TOÀN HỆ THỐNG)
+// =========================================================================
+
+export async function getSyncWatermark(): Promise<{
+  supported: boolean;
+  data: SyncWatermarkMap | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { supported: false, data: null };
+  }
+  try {
+    const { data, error } = await supabase.rpc('get_sync_watermark');
+    if (error) {
+      // PGRST202 / 42883: RPC chưa tồn tại trên SQL Editor -> fallback mượt sang delta từng bảng
+      return { supported: false, data: null };
+    }
+    if (!data || typeof data !== 'object') {
+      return { supported: false, data: null };
+    }
+    return { supported: true, data: data as SyncWatermarkMap };
+  } catch {
+    return { supported: false, data: null };
   }
 }
 
@@ -234,10 +397,10 @@ function mapLogFromDb(row: any): ProductionLog {
       row.delayed_weekly_qty !== null && row.delayed_weekly_qty !== undefined
         ? Number(row.delayed_weekly_qty)
         : undefined,
-    hourlyActuals: row.hourly_actuals || {},
-    hourlyWorkers: row.hourly_workers || {},
-    hourlyOfficialWorkers: row.hourly_official_workers || {},
-    hourlySeasonalWorkers: row.hourly_seasonal_workers || {},
+    hourlyActuals: compactNumberMap(row.hourly_actuals),
+    hourlyWorkers: row.hourly_workers ? compactNumberMap(row.hourly_workers) : {},
+    hourlyOfficialWorkers: compactNumberMap(row.hourly_official_workers),
+    hourlySeasonalWorkers: compactNumberMap(row.hourly_seasonal_workers),
   };
 }
 
@@ -249,7 +412,6 @@ function mapLogToDb(log: ProductionLog) {
     product_code: log.productId,
     shift: log.shift,
     quantity: Number(log.actualUnits) || 0,
-    status: 'OK',
     date: log.date,
     line_id: log.lineId,
     line_name: log.lineName,
@@ -266,10 +428,9 @@ function mapLogToDb(log: ProductionLog) {
     technician_name: log.technicianName || '',
     daily_plan: log.dailyPlan !== undefined ? Number(log.dailyPlan) || 0 : 0,
     delayed_weekly_qty: log.delayedWeeklyQty !== undefined ? Number(log.delayedWeeklyQty) : null,
-    hourly_actuals: log.hourlyActuals || {},
-    hourly_workers: log.hourlyWorkers || {},
-    hourly_official_workers: log.hourlyOfficialWorkers || {},
-    hourly_seasonal_workers: log.hourlySeasonalWorkers || {},
+    hourly_actuals: compactNumberMap(log.hourlyActuals),
+    hourly_official_workers: compactNumberMap(log.hourlyOfficialWorkers),
+    hourly_seasonal_workers: compactNumberMap(log.hourlySeasonalWorkers),
     updated_at: new Date().toISOString(),
   };
 }
@@ -278,15 +439,33 @@ function mapLogToDb(log: ProductionLog) {
 // WORKERS
 // =========================================================================
 
+export async function fetchWorkersDelta(since?: string | null): Promise<{
+  items: Worker[] | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { items: readLS<Worker[] | null>(LS_KEYS.WORKERS, null), maxUpdatedAt: since || null };
+  }
+  const rows = await fetchAllPages((from, to) => {
+    let q = supabase!
+      .from('workers')
+      .select('id,name,division,type,qr_code,image_url,updated_at')
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (since) q = q.gt('updated_at', since);
+    return q;
+  }, 'workers');
+
+  const items = rows.map(mapWorkerFromDb);
+  const maxUpdatedAt = getMaxUpdatedAt(rows, since || null);
+  return { items, maxUpdatedAt };
+}
+
 export async function getWorkers(): Promise<Worker[] | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('workers')
-      .select('id,name,division,type,qr_code,image_url');
-    if (error) throw new Error(`[workers] ${error.message}`);
-    const mapped = (data || []).map(mapWorkerFromDb);
-    writeLS(LS_KEYS.WORKERS, mapped);
-    return mapped;
+    const { items } = await fetchWorkersDelta(null);
+    if (items) writeLS(LS_KEYS.WORKERS, items);
+    return items;
   }
   return readLS<Worker[] | null>(LS_KEYS.WORKERS, null);
 }
@@ -311,16 +490,34 @@ export async function deleteWorkersBatch(ids: string[]): Promise<void> {
 // ATTENDANCE
 // =========================================================================
 
+export async function fetchAttendanceDelta(since?: string | null): Promise<{
+  items: AttendanceRecord[] | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { items: readLS<AttendanceRecord[] | null>(LS_KEYS.ATTENDANCE, null), maxUpdatedAt: since || null };
+  }
+  const rows = await fetchAllPages((from, to) => {
+    let q = supabase!
+      .from('attendance_records')
+      .select('id,worker_id,date,slot,check_in_time,check_out_time,scanned_division,updated_at')
+      .order('date', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (since) q = q.gt('updated_at', since);
+    return q;
+  }, 'attendance_records');
+
+  const items = rows.map(mapAttendanceFromDb);
+  const maxUpdatedAt = getMaxUpdatedAt(rows, since || null);
+  return { items, maxUpdatedAt };
+}
+
 export async function getAttendanceLogs(): Promise<AttendanceRecord[] | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('attendance_records')
-      .select('id,worker_id,date,slot,check_in_time,check_out_time,scanned_division')
-      .order('date', { ascending: false });
-    if (error) throw new Error(`[attendance_records] ${error.message}`);
-    const mapped = (data || []).map(mapAttendanceFromDb);
-    writeLS(LS_KEYS.ATTENDANCE, mapped);
-    return mapped;
+    const { items } = await fetchAttendanceDelta(null);
+    if (items) writeLS(LS_KEYS.ATTENDANCE, items);
+    return items;
   }
   return readLS<AttendanceRecord[] | null>(LS_KEYS.ATTENDANCE, null);
 }
@@ -338,16 +535,37 @@ export async function deleteAttendanceLogsBatch(ids: string[]): Promise<void> {
 // PRODUCTS
 // =========================================================================
 
+export async function fetchProductsDelta(since?: string | null): Promise<{
+  items: ProductDefinition[] | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { items: readLS<ProductDefinition[] | null>(LS_KEYS.PRODUCTS, null), maxUpdatedAt: since || null };
+  }
+  const rows = await fetchAllPages((from, to) => {
+    let q = supabase!
+      .from('products')
+      .select('id,name,"group",code,factor,description,price,updated_at')
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (since) q = q.gt('updated_at', since);
+    return q;
+  }, 'products');
+
+  if (!since && rows.length === 0) {
+    return { items: null, maxUpdatedAt: null };
+  }
+  const items = rows.map(mapProductFromDb);
+  const maxUpdatedAt = getMaxUpdatedAt(rows, since || null);
+  return { items, maxUpdatedAt };
+}
+
 export async function getProducts(): Promise<ProductDefinition[] | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('products')
-      .select('id,name,"group",code,factor,description,price');
-    if (error) throw new Error(`[products] ${error.message}`);
-    if (data && data.length > 0) {
-      const mapped = data.map(mapProductFromDb);
-      writeLS(LS_KEYS.PRODUCTS, mapped);
-      return mapped;
+    const { items } = await fetchProductsDelta(null);
+    if (items && items.length > 0) {
+      writeLS(LS_KEYS.PRODUCTS, items);
+      return items;
     }
     return null;
   }
@@ -374,19 +592,38 @@ export async function deleteProductsBatch(ids: string[]): Promise<void> {
 // PRODUCTION LOGS
 // =========================================================================
 
+const PRODUCTION_LOGS_SLIM_COLS =
+  'id,date,shift,line_id,line_name,product_id,product_name,product_group,actual_units,workers_count,official_workers,seasonal_workers,equivalent_factor,equivalent_products,labor_productivity_percent,technician_name,daily_plan,delayed_weekly_qty,hourly_actuals,hourly_official_workers,hourly_seasonal_workers,updated_at';
+
+export async function fetchProductionLogsDelta(since?: string | null): Promise<{
+  items: ProductionLog[];
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { items: readLS<ProductionLog[]>(LS_KEYS.LOGS, []), maxUpdatedAt: since || null };
+  }
+  const rows = await fetchAllPages((from, to) => {
+    let q = supabase!
+      .from('production_logs')
+      .select(PRODUCTION_LOGS_SLIM_COLS)
+      .order('date', { ascending: false })
+      .order('id', { ascending: true })
+      .range(from, to);
+    if (since) q = q.gt('updated_at', since);
+    return q;
+  }, 'production_logs');
+
+  const items = rows.map(mapLogFromDb);
+  const maxUpdatedAt = getMaxUpdatedAt(rows, since || null);
+  return { items, maxUpdatedAt };
+}
+
 export async function getProductionLogs(): Promise<ProductionLog[] | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('production_logs')
-      .select(
-        'id,work_date,date,shift,line_id,line_name,product_id,product_code,product_name,product_group,actual_units,quantity,workers_count,official_workers,seasonal_workers,equivalent_factor,equivalent_products,labor_productivity_percent,technician_name,daily_plan,delayed_weekly_qty,hourly_actuals,hourly_official_workers,hourly_seasonal_workers'
-      )
-      .order('date', { ascending: false });
-    if (error) throw new Error(`[production_logs] ${error.message}`);
-    if (data && data.length > 0) {
-      const mapped = data.map(mapLogFromDb);
-      writeLS(LS_KEYS.LOGS, mapped);
-      return mapped;
+    const { items } = await fetchProductionLogsDelta(null);
+    if (items.length > 0) {
+      writeLS(LS_KEYS.LOGS, items);
+      return items;
     }
     return [];
   }
@@ -413,17 +650,33 @@ export async function deleteProductionLogsBatch(ids: string[]): Promise<void> {
 // MONTHLY PLAN / TARGETS / METRICS
 // =========================================================================
 
+export async function fetchMonthlyPlanDelta(since?: string | null): Promise<{
+  data: Record<string, Record<string, Record<number, number>>> | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { data: readLS(LS_KEYS.MONTHLY_PLAN, null), maxUpdatedAt: since || null };
+  }
+  let q = supabase
+    .from('monthly_plan')
+    .select('plan_data,updated_at')
+    .eq('id', 'default_plan');
+  if (since) q = q.gt('updated_at', since);
+  const { data, error } = await q.maybeSingle();
+  if (error) throw new Error(`[monthly_plan] ${error.message}`);
+  if (data?.plan_data) {
+    const compacted = compactMonthlyPlan(data.plan_data);
+    return { data: compacted, maxUpdatedAt: data.updated_at || since || null };
+  }
+  return { data: null, maxUpdatedAt: since || null };
+}
+
 export async function getMonthlyPlan(): Promise<Record<string, Record<string, Record<number, number>>> | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('monthly_plan')
-      .select('plan_data')
-      .eq('id', 'default_plan')
-      .maybeSingle();
-    if (error) throw new Error(`[monthly_plan] ${error.message}`);
-    if (data?.plan_data) {
-      writeLS(LS_KEYS.MONTHLY_PLAN, data.plan_data);
-      return data.plan_data;
+    const { data } = await fetchMonthlyPlanDelta(null);
+    if (data) {
+      writeLS(LS_KEYS.MONTHLY_PLAN, data);
+      return data;
     }
     return null;
   }
@@ -431,12 +684,13 @@ export async function getMonthlyPlan(): Promise<Record<string, Record<string, Re
 }
 
 export async function saveMonthlyPlan(plan: Record<string, Record<string, Record<number, number>>>): Promise<void> {
-  writeLS(LS_KEYS.MONTHLY_PLAN, plan);
+  const compacted = compactMonthlyPlan(plan);
+  writeLS(LS_KEYS.MONTHLY_PLAN, compacted);
   if (supabase && isSupabaseConfigured) {
     const { error } = await supabase.from('monthly_plan').upsert([
       {
         id: 'default_plan',
-        plan_data: plan,
+        plan_data: compacted,
         updated_at: new Date().toISOString(),
       },
     ]);
@@ -444,17 +698,32 @@ export async function saveMonthlyPlan(plan: Record<string, Record<string, Record
   }
 }
 
+export async function fetchMonthlyTargetsDelta(since?: string | null): Promise<{
+  data: Record<string, number> | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { data: readLS(LS_KEYS.MONTHLY_TARGETS, null), maxUpdatedAt: since || null };
+  }
+  let q = supabase
+    .from('monthly_targets')
+    .select('targets_data,updated_at')
+    .eq('id', 'default_targets');
+  if (since) q = q.gt('updated_at', since);
+  const { data, error } = await q.maybeSingle();
+  if (error) throw new Error(`[monthly_targets] ${error.message}`);
+  if (data?.targets_data) {
+    return { data: data.targets_data, maxUpdatedAt: data.updated_at || since || null };
+  }
+  return { data: null, maxUpdatedAt: since || null };
+}
+
 export async function getMonthlyTargets(): Promise<Record<string, number> | null> {
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('monthly_targets')
-      .select('targets_data')
-      .eq('id', 'default_targets')
-      .maybeSingle();
-    if (error) throw new Error(`[monthly_targets] ${error.message}`);
-    if (data?.targets_data) {
-      writeLS(LS_KEYS.MONTHLY_TARGETS, data.targets_data);
-      return data.targets_data;
+    const { data } = await fetchMonthlyTargetsDelta(null);
+    if (data) {
+      writeLS(LS_KEYS.MONTHLY_TARGETS, data);
+      return data;
     }
     return null;
   }
@@ -475,19 +744,38 @@ export async function saveMonthlyTargets(targets: Record<string, number>): Promi
   }
 }
 
-export async function getMonthlyMetrics(year: 2025 | 2026): Promise<MonthlyMetric[] | null> {
+export async function fetchMonthlyMetricsDelta(
+  year: 2025 | 2026,
+  since?: string | null
+): Promise<{
+  data: MonthlyMetric[] | null;
+  maxUpdatedAt: string | null;
+}> {
   const id = `metrics_${year}`;
   const lsKey = year === 2025 ? LS_KEYS.METRICS_2025 : LS_KEYS.METRICS_2026;
+  if (!supabase || !isSupabaseConfigured) {
+    return { data: readLS<MonthlyMetric[] | null>(lsKey, null), maxUpdatedAt: since || null };
+  }
+  let q = supabase
+    .from('monthly_metrics')
+    .select('metrics_data,updated_at')
+    .eq('id', id);
+  if (since) q = q.gt('updated_at', since);
+  const { data, error } = await q.maybeSingle();
+  if (error) throw new Error(`[monthly_metrics] ${error.message}`);
+  if (Array.isArray(data?.metrics_data)) {
+    return { data: data.metrics_data, maxUpdatedAt: data.updated_at || since || null };
+  }
+  return { data: null, maxUpdatedAt: since || null };
+}
+
+export async function getMonthlyMetrics(year: 2025 | 2026): Promise<MonthlyMetric[] | null> {
+  const lsKey = year === 2025 ? LS_KEYS.METRICS_2025 : LS_KEYS.METRICS_2026;
   if (supabase && isSupabaseConfigured) {
-    const { data, error } = await supabase
-      .from('monthly_metrics')
-      .select('metrics_data')
-      .eq('id', id)
-      .maybeSingle();
-    if (error) throw new Error(`[monthly_metrics] ${error.message}`);
-    if (Array.isArray(data?.metrics_data)) {
-      writeLS(lsKey, data.metrics_data);
-      return data.metrics_data;
+    const { data } = await fetchMonthlyMetricsDelta(year, null);
+    if (data) {
+      writeLS(lsKey, data);
+      return data;
     }
     return null;
   }
@@ -512,45 +800,76 @@ export async function saveMonthlyMetrics(year: 2025 | 2026, metrics: MonthlyMetr
 }
 
 // =========================================================================
-// IMEI RECORDS (NEW: CLOUD SYNC SUPPORT)
+// IMEI RECORDS (PAGINATED + INCREMENTAL DELTA SYNC)
 // =========================================================================
+
+export async function fetchImeiRecordsDelta(since?: string | null): Promise<{
+  declared: DeclaredImeiRecord[];
+  scanned: ScannedImeiRecord[];
+  maxUpdatedAt: string | null;
+  skipped?: boolean;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return {
+      declared: readLS<DeclaredImeiRecord[]>(LS_KEYS.DECLARED_IMEIS, []),
+      scanned: readLS<ScannedImeiRecord[]>(LS_KEYS.SCANNED_IMEIS, []),
+      maxUpdatedAt: since || null,
+    };
+  }
+
+  try {
+    const rows = await fetchAllPages((from, to) => {
+      let q = supabase!
+        .from('imei_records')
+        .select('id,imei,record_type,product_id,date,slot,scan_timestamp,updated_at')
+        .order('id', { ascending: true })
+        .range(from, to);
+      if (since) q = q.gt('updated_at', since);
+      return q;
+    }, 'imei_records');
+
+    const declared: DeclaredImeiRecord[] = [];
+    const scanned: ScannedImeiRecord[] = [];
+    rows.forEach((row: any) => {
+      if (row.record_type === 'declared') {
+        declared.push({
+          imei: String(row.imei),
+          productId: String(row.product_id),
+          date: String(row.date),
+        });
+      } else if (row.record_type === 'scanned') {
+        scanned.push({
+          id: String(row.id).replace(/^scan_/, ''),
+          imei: String(row.imei),
+          productId: String(row.product_id),
+          date: String(row.date),
+          slot: String(row.slot || ''),
+          timestamp: String(row.scan_timestamp || new Date().toISOString()),
+        });
+      }
+    });
+
+    return {
+      declared,
+      scanned,
+      maxUpdatedAt: getMaxUpdatedAt(rows, since || null),
+    };
+  } catch (err: any) {
+    console.warn('imei_records read skipped:', err?.message || err);
+    return { declared: [], scanned: [], maxUpdatedAt: since || null, skipped: true };
+  }
+}
 
 export async function getImeiRecords(): Promise<{
   declared: DeclaredImeiRecord[];
   scanned: ScannedImeiRecord[];
 } | null> {
   if (!supabase || !isSupabaseConfigured) return null;
-  const { data, error } = await supabase
-    .from('imei_records')
-    .select('id,imei,record_type,product_id,date,slot,scan_timestamp');
-  if (error) {
-    // Graceful fallback nếu user chưa chạy phần schema mới của imei_records
-    console.warn('imei_records read skipped:', error.message);
-    return null;
-  }
-  const declared: DeclaredImeiRecord[] = [];
-  const scanned: ScannedImeiRecord[] = [];
-  (data || []).forEach((row: any) => {
-    if (row.record_type === 'declared') {
-      declared.push({
-        imei: String(row.imei),
-        productId: String(row.product_id),
-        date: String(row.date),
-      });
-    } else if (row.record_type === 'scanned') {
-      scanned.push({
-        id: String(row.id).replace(/^scan_/, ''),
-        imei: String(row.imei),
-        productId: String(row.product_id),
-        date: String(row.date),
-        slot: String(row.slot || ''),
-        timestamp: String(row.scan_timestamp || new Date().toISOString()),
-      });
-    }
-  });
-  writeLS(LS_KEYS.DECLARED_IMEIS, declared);
-  writeLS(LS_KEYS.SCANNED_IMEIS, scanned);
-  return { declared, scanned };
+  const res = await fetchImeiRecordsDelta(null);
+  if (res.skipped) return null;
+  writeLS(LS_KEYS.DECLARED_IMEIS, res.declared);
+  writeLS(LS_KEYS.SCANNED_IMEIS, res.scanned);
+  return { declared: res.declared, scanned: res.scanned };
 }
 
 export async function upsertImeiRecordsDelta(
@@ -616,29 +935,42 @@ export interface QualityReportsBundle {
   weeklyDclrError: WeeklyDclreErrorRate[];
 }
 
-export async function getQualityReports(): Promise<QualityReportsBundle | null> {
-  if (!supabase || !isSupabaseConfigured) return null;
-  const { data, error } = await supabase
+export async function fetchQualityReportsDelta(since?: string | null): Promise<{
+  bundle: QualityReportsBundle | null;
+  maxUpdatedAt: string | null;
+}> {
+  if (!supabase || !isSupabaseConfigured) {
+    return { bundle: null, maxUpdatedAt: since || null };
+  }
+  let q = supabase
     .from('quality_reports')
-    .select('monthly_scrap,weekly_scrap,monthly_dclr_error,weekly_dclr_error')
-    .eq('id', 'default_quality')
-    .maybeSingle();
+    .select('monthly_scrap,weekly_scrap,monthly_dclr_error,weekly_dclr_error,updated_at')
+    .eq('id', 'default_quality');
+  if (since) q = q.gt('updated_at', since);
+  const { data, error } = await q.maybeSingle();
   if (error) {
     console.warn('quality_reports read skipped:', error.message);
-    return null;
+    return { bundle: null, maxUpdatedAt: since || null };
   }
-  if (!data) return null;
+  if (!data) return { bundle: null, maxUpdatedAt: since || null };
   const result: QualityReportsBundle = {
     monthlyScrap: Array.isArray(data.monthly_scrap) ? data.monthly_scrap : [],
     weeklyScrap: Array.isArray(data.weekly_scrap) ? data.weekly_scrap : [],
     monthlyDclrError: Array.isArray(data.monthly_dclr_error) ? data.monthly_dclr_error : [],
     weeklyDclrError: Array.isArray(data.weekly_dclr_error) ? data.weekly_dclr_error : [],
   };
-  writeLS(LS_KEYS.MONTHLY_SCRAP, result.monthlyScrap);
-  writeLS(LS_KEYS.WEEKLY_SCRAP, result.weeklyScrap);
-  writeLS(LS_KEYS.MONTHLY_DCLR_ERR, result.monthlyDclrError);
-  writeLS(LS_KEYS.WEEKLY_DCLR_ERR, result.weeklyDclrError);
-  return result;
+  return { bundle: result, maxUpdatedAt: data.updated_at || since || null };
+}
+
+export async function getQualityReports(): Promise<QualityReportsBundle | null> {
+  if (!supabase || !isSupabaseConfigured) return null;
+  const { bundle } = await fetchQualityReportsDelta(null);
+  if (!bundle) return null;
+  writeLS(LS_KEYS.MONTHLY_SCRAP, bundle.monthlyScrap);
+  writeLS(LS_KEYS.WEEKLY_SCRAP, bundle.weeklyScrap);
+  writeLS(LS_KEYS.MONTHLY_DCLR_ERR, bundle.monthlyDclrError);
+  writeLS(LS_KEYS.WEEKLY_DCLR_ERR, bundle.weeklyDclrError);
+  return bundle;
 }
 
 export async function saveQualityReports(bundle: QualityReportsBundle): Promise<void> {

@@ -55,40 +55,88 @@ import {
   SyncSectionKey,
   DirtySyncState,
   EMPTY_DIRTY_STATE,
+  TableSyncCursors,
+  EMPTY_TABLE_CURSORS,
+  SyncWatermarkMap,
   readLS,
   writeLS,
   readDirtyState,
   writeDirtyState,
+  readTableCursors,
+  writeTableCursors,
+  compactNumberMap,
+  compactMonthlyPlan,
+  mergeByKey,
+  getSyncWatermark,
   getWorkers,
+  fetchWorkersDelta,
   saveAllWorkers,
   upsertWorkersDelta,
   deleteWorkersBatch,
-  getAttendanceLogs,
+  fetchAttendanceDelta,
   upsertAttendanceDelta,
   deleteAttendanceLogsBatch,
-  getProducts,
+  fetchProductsDelta,
   saveProducts,
   upsertProductsDelta,
   deleteProductsBatch,
-  getProductionLogs,
+  fetchProductionLogsDelta,
   saveProductionLogs,
   upsertProductionLogsDelta,
   deleteProductionLogsBatch,
-  getMonthlyPlan,
+  fetchMonthlyPlanDelta,
   saveMonthlyPlan,
-  getMonthlyTargets,
+  fetchMonthlyTargetsDelta,
   saveMonthlyTargets,
-  getMonthlyMetrics,
+  fetchMonthlyMetricsDelta,
   saveMonthlyMetrics,
-  getImeiRecords,
+  fetchImeiRecordsDelta,
   upsertImeiRecordsDelta,
   deleteImeiRecordsBatch,
   clearImeiRecordsByType,
-  getQualityReports,
+  fetchQualityReportsDelta,
   saveQualityReports,
   getLocalStorageUsage,
   optimizeLocalStorage,
 } from "./storage";
+
+function stableNumberMapEq(
+  a?: Record<string, number> | null,
+  b?: Record<string, number> | null
+): boolean {
+  const ca = compactNumberMap(a);
+  const cb = compactNumberMap(b);
+  const keysA = Object.keys(ca);
+  const keysB = Object.keys(cb);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (ca[k] !== cb[k]) return false;
+  }
+  return true;
+}
+
+function isProductionLogSame(a: ProductionLog, b: ProductionLog): boolean {
+  return (
+    a.date === b.date &&
+    a.shift === b.shift &&
+    a.lineId === b.lineId &&
+    a.productId === b.productId &&
+    a.productGroup === b.productGroup &&
+    Number(a.actualUnits || 0) === Number(b.actualUnits || 0) &&
+    Number(a.workersCount || 0) === Number(b.workersCount || 0) &&
+    Number(a.officialWorkers || 0) === Number(b.officialWorkers || 0) &&
+    Number(a.seasonalWorkers || 0) === Number(b.seasonalWorkers || 0) &&
+    Number(a.equivalentFactor || 1) === Number(b.equivalentFactor || 1) &&
+    Number(a.equivalentProducts || 0) === Number(b.equivalentProducts || 0) &&
+    Number(a.laborProductivityPercent || 0) === Number(b.laborProductivityPercent || 0) &&
+    (a.technicianName || "") === (b.technicianName || "") &&
+    Number(a.dailyPlan || 0) === Number(b.dailyPlan || 0) &&
+    (a.delayedWeeklyQty ?? null) === (b.delayedWeeklyQty ?? null) &&
+    stableNumberMapEq(a.hourlyActuals, b.hourlyActuals) &&
+    stableNumberMapEq(a.hourlyOfficialWorkers, b.hourlyOfficialWorkers) &&
+    stableNumberMapEq(a.hourlySeasonalWorkers, b.hourlySeasonalWorkers)
+  );
+}
 
 type MonthlyPlanMap = Record<string, Record<string, Record<number, number>>>;
 
@@ -229,6 +277,10 @@ export function useAppLogic() {
   // Hydration & Mount Guards để tuyệt đối không bật dirty / bắn query khi khởi tạo hoặc tải Cloud
   const hasMountedRef = useRef(false);
   const isHydratingRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const lastRefreshAttemptMsRef = useRef(0);
+  const watermarkRpcSupportedRef = useRef(true);
+  const tableCursorsRef = useRef<TableSyncCursors>(readTableCursors());
   const formDateRef = useRef<string>(todayStr);
   const formShiftRef = useRef<string>("Ca HC (08:00 - 17:00)");
   const [isSavingProductionCloud, setIsSavingProductionCloud] = useState(false);
@@ -407,14 +459,16 @@ export function useAppLogic() {
     setStorageInfo(getLocalStorageUsage());
   }, [products]);
 
+  const logsRef = useRef<ProductionLog[]>(productionLogs);
   useEffect(() => {
+    logsRef.current = productionLogs;
     writeLS(LS_KEYS.LOGS, productionLogs);
     setStorageInfo(getLocalStorageUsage());
   }, [productionLogs]);
 
   const prevPlanRef = useRef(monthlyPlan);
   useEffect(() => {
-    writeLS(LS_KEYS.MONTHLY_PLAN, monthlyPlan);
+    writeLS(LS_KEYS.MONTHLY_PLAN, compactMonthlyPlan(monthlyPlan));
     if (hasMountedRef.current && !isHydratingRef.current && prevPlanRef.current !== monthlyPlan) {
       markDirty("plan");
     }
@@ -465,11 +519,15 @@ export function useAppLogic() {
     writeLS(LS_KEYS.WEEKLY_DCLR_ERR, weeklyDclrError);
   }, [weeklyDclrError]);
 
+  const scannedImeisRef = useRef<ScannedImeiRecord[]>(scannedImeis);
   useEffect(() => {
+    scannedImeisRef.current = scannedImeis;
     writeLS(LS_KEYS.SCANNED_IMEIS, scannedImeis);
   }, [scannedImeis]);
 
+  const declaredImeisRef = useRef<DeclaredImeiRecord[]>(declaredImeis);
   useEffect(() => {
+    declaredImeisRef.current = declaredImeis;
     writeLS(LS_KEYS.DECLARED_IMEIS, declaredImeis);
   }, [declaredImeis]);
 
@@ -653,173 +711,473 @@ export function useAppLogic() {
     ]
   );
 
-  // Tải dữ liệu mới nhất từ Cloud (Chỉ chạy khi bấm nút hoặc lần đầu mở máy mới)
+  // Tải dữ liệu mới nhất từ Cloud (Tối ưu Free Tier: kiểm tra 1-query Watermark + chỉ tải bảng & dòng thay đổi)
   const refreshFromCloud = useCallback(
-    async (silent = false) => {
+    async (silent = false, forceFull = false) => {
       if (!isSupabaseConfigured) {
         setSyncStatus("local");
         setSyncMessage("Đang chạy offline (Local Cache) — chưa cấu hình Supabase");
         if (!silent) {
           showToastSuccess("Đang chạy chế độ Local Cache (chưa cấu hình Supabase).");
         }
-        return;
+        return false;
       }
+
+      if (syncInFlightRef.current) {
+        if (!silent) showToastSuccess("Đang đồng bộ với Supabase, vui lòng đợi...");
+        return false;
+      }
+
+      const nowMs = Date.now();
+      if (!forceFull && !silent && nowMs - lastRefreshAttemptMsRef.current < 3000) {
+        showToastSuccess("Dữ liệu vừa được kiểm tra — chưa có thay đổi mới.");
+        return true;
+      }
+      lastRefreshAttemptMsRef.current = nowMs;
+      syncInFlightRef.current = true;
 
       setSyncStatus("syncing");
       setIsInitialLoading(true);
       try {
-        const [
-          cloudWorkers,
-          cloudAtt,
-          cloudProds,
-          cloudLogs,
-          cloudPlan,
-          cloudTargets,
-          cloudM25,
-          cloudM26,
-          cloudImeis,
-          cloudQuality,
-        ] = await Promise.all([
-          getWorkers(),
-          getAttendanceLogs(),
-          getProducts(),
-          getProductionLogs(),
-          getMonthlyPlan(),
-          getMonthlyTargets(),
-          getMonthlyMetrics(2025),
-          getMonthlyMetrics(2026),
-          getImeiRecords(),
-          getQualityReports(),
-        ]);
+        const cursors: TableSyncCursors = forceFull
+          ? { ...EMPTY_TABLE_CURSORS }
+          : { ...tableCursorsRef.current };
 
-        isHydratingRef.current = true;
-        if (cloudWorkers && cloudWorkers.length > 0) {
-          prevWorkersRef.current = cloudWorkers;
-          setWorkers(cloudWorkers);
-        }
-        if (cloudAtt) {
-          prevAttRef.current = cloudAtt;
-          setAttendanceLogs(cloudAtt);
-        }
-        if (cloudProds && cloudProds.length > 0) {
-          setProducts(deduplicateProductDefinitions(cloudProds));
-        }
-        if (cloudLogs && cloudLogs.length > 0) {
-          setProductionLogs(cloudLogs);
-          const curDate = formDateRef.current;
-          const curShift = formShiftRef.current;
-          const activeProds =
-            cloudProds && cloudProds.length > 0
-              ? deduplicateProductDefinitions(cloudProds)
-              : productsRef.current;
-          const activePlan = cloudPlan || prevPlanRef.current;
-          const dayLogs = cloudLogs.filter(
-            (l) => l.date === curDate && (!curShift || l.shift === curShift)
-          );
-          if (dayLogs.length > 0) {
-            const ym = curDate.slice(0, 7);
-            const dayNum = parseInt(curDate.split("-")[2], 10);
-            const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
-              id: l.id || `item-${curDate}-${idx}`,
-              productId: l.productId,
-              dailyPlan:
-                l.dailyPlan ?? getPlanQtyForProductDay(activePlan, ym, l.productId, dayNum, activeProds),
-              delayedWeeklyQty: l.delayedWeeklyQty,
-              hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
-            }));
-            setFormModelItems(deduplicateFormModelItems(refreshedItems, activeProds));
+        type FetchPlanMode = "skip" | "delta" | "full";
+        const modes: Record<SyncSectionKey, FetchPlanMode> = {
+          workers: "full",
+          attendance: "full",
+          products: "full",
+          logs: "full",
+          plan: "full",
+          targets: "full",
+          metrics2025: "full",
+          metrics2026: "full",
+          imeis: "full",
+          quality: "full",
+        };
 
-            const extraSlots: string[] = [];
-            dayLogs.forEach((l) => {
-              if (l.hourlyActuals) {
-                Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+        let wmData: SyncWatermarkMap | null = null;
+        if (!forceFull && watermarkRpcSupportedRef.current) {
+          const wmRes = await getSyncWatermark();
+          if (wmRes.supported && wmRes.data) {
+            wmData = wmRes.data;
+            const decideMode = (
+              sec: SyncSectionKey,
+              localCount: number | null
+            ): FetchPlanMode => {
+              const cur = cursors[sec];
+              const srv = wmData?.[sec];
+              if (!cur) return "full";
+              if (!srv) return "delta";
+              if (localCount !== null && typeof srv.cnt === "number") {
+                if (srv.cnt < localCount) return "full"; // Có dòng bị xóa ở máy khác -> kéo lại bảng để đồng nhất
+                if (srv.cnt === 0 && localCount === 0) return "skip";
               }
-            });
-            if (extraSlots.length > 0) {
-              setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
-            }
-
-            const buildWorkerMapFromCloud = (
-              group: ProductGroup,
-              kind: "official" | "seasonal"
-            ): Record<string, number> => {
-              const map: Record<string, number> = {};
-              const groupLogs = cloudLogs.filter(
-                (l) => l.date === curDate && (!curShift || l.shift === curShift) && l.productGroup === group
-              );
-              if (groupLogs.length === 0) return map;
-              const refLog =
-                groupLogs.find((l) =>
-                  kind === "official"
-                    ? l.hourlyOfficialWorkers && Object.keys(l.hourlyOfficialWorkers).length > 0
-                    : l.hourlySeasonalWorkers && Object.keys(l.hourlySeasonalWorkers).length > 0
-                ) || groupLogs[0];
-              const source = kind === "official" ? refLog.hourlyOfficialWorkers : refLog.hourlySeasonalWorkers;
-              if (source && Object.keys(source).length > 0) {
-                return { ...source };
+              if (!srv.max_at) return "skip";
+              const srvMs = Date.parse(srv.max_at);
+              const curMs = Date.parse(cur);
+              if (Number.isFinite(srvMs) && Number.isFinite(curMs) && srvMs > curMs) {
+                return "delta";
               }
-              const count =
-                kind === "official"
-                  ? groupLogs.reduce((s, l) => s + (l.officialWorkers || 0), 0)
-                  : groupLogs.reduce((s, l) => s + (l.seasonalWorkers || 0), 0);
-              if (count > 0) {
-                ["8h-9h", "9h-10h", "10h-11h", "11h-12h", "13h-14h", "14h-15h", "15h-16h", "16h-17h"].forEach((s) => {
-                  map[s] = count;
-                });
+              if (localCount !== null && typeof srv.cnt === "number" && srv.cnt > localCount) {
+                return "delta";
               }
-              return map;
+              return "skip";
             };
 
-            setFormOfficialWorkersRO(buildWorkerMapFromCloud("MLN", "official"));
-            setFormSeasonalWorkersRO(buildWorkerMapFromCloud("MLN", "seasonal"));
-            setFormOfficialWorkersRMA(buildWorkerMapFromCloud("RMA", "official"));
-            setFormSeasonalWorkersRMA(buildWorkerMapFromCloud("RMA", "seasonal"));
-            setFormOfficialWorkersBG(buildWorkerMapFromCloud("BG", "official"));
-            setFormSeasonalWorkersBG(buildWorkerMapFromCloud("BG", "seasonal"));
+            modes.workers = decideMode("workers", prevWorkersRef.current.length);
+            modes.attendance = decideMode("attendance", prevAttRef.current.length);
+            modes.products = decideMode("products", productsRef.current.length);
+            modes.logs = decideMode("logs", logsRef.current.length);
+            modes.imeis = decideMode(
+              "imeis",
+              declaredImeisRef.current.length + scannedImeisRef.current.length
+            );
+            modes.plan = decideMode("plan", null);
+            modes.targets = decideMode("targets", null);
+            modes.metrics2026 = decideMode("metrics2026", null);
+            modes.quality = decideMode("quality", null);
+            modes.metrics2025 =
+              prevM25Ref.current.length > 0 && cursors.metrics2025
+                ? decideMode("metrics2025", null)
+                : "full";
+          } else {
+            watermarkRpcSupportedRef.current = false;
           }
         }
-        if (cloudPlan) {
-          prevPlanRef.current = cloudPlan;
-          setMonthlyPlan(cloudPlan);
-        }
-        if (cloudTargets) {
-          prevTargetsRef.current = cloudTargets;
-          setMonthlyTargets(cloudTargets);
-        }
-        if (cloudM25 && cloudM25.length > 0) {
-          prevM25Ref.current = cloudM25;
-          setMetrics2025(cloudM25);
-        }
-        if (cloudM26 && cloudM26.length > 0) {
-          prevM26Ref.current = cloudM26;
-          setMetrics2026(cloudM26);
-        }
-        if (cloudImeis) {
-          setDeclaredImeis(cloudImeis.declared);
-          setScannedImeis(cloudImeis.scanned);
-        }
-        if (cloudQuality) {
-          if (cloudQuality.monthlyScrap.length > 0) setMonthlyScrap(cloudQuality.monthlyScrap);
-          if (cloudQuality.weeklyScrap.length > 0) setWeeklyScrap(cloudQuality.weeklyScrap);
-          if (cloudQuality.monthlyDclrError.length > 0) setMonthlyDclrError(cloudQuality.monthlyDclrError);
-          if (cloudQuality.weeklyDclrError.length > 0) setWeeklyDclrError(cloudQuality.weeklyDclrError);
+
+        // Fallback khi DB chưa tạo hàm RPC get_sync_watermark: vẫn chạy Delta (.gt updated_at) nếu đã có cursor
+        if (!forceFull && !wmData) {
+          const toDeltaIfCursor = (sec: SyncSectionKey): FetchPlanMode =>
+            cursors[sec] ? "delta" : "full";
+          modes.workers = toDeltaIfCursor("workers");
+          modes.attendance = toDeltaIfCursor("attendance");
+          modes.products = toDeltaIfCursor("products");
+          modes.logs = toDeltaIfCursor("logs");
+          modes.plan = toDeltaIfCursor("plan");
+          modes.targets = toDeltaIfCursor("targets");
+          modes.metrics2026 = toDeltaIfCursor("metrics2026");
+          modes.imeis = toDeltaIfCursor("imeis");
+          modes.quality = toDeltaIfCursor("quality");
+          // Lịch sử 2025 cố định -> bỏ qua truy vấn nếu máy đã lưu sẵn
+          modes.metrics2025 =
+            prevM25Ref.current.length > 0 && cursors.metrics2025 ? "skip" : "full";
         }
 
-        setDirtyState(EMPTY_DIRTY_STATE);
-        writeDirtyState(EMPTY_DIRTY_STATE);
+        const sectionsToFetch = (Object.keys(modes) as SyncSectionKey[]).filter(
+          (k) => modes[k] !== "skip"
+        );
+
+        if (sectionsToFetch.length === 0) {
+          const nowLabel = new Date().toLocaleTimeString("vi-VN");
+          setLastSyncAt(nowLabel);
+          writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+          if (dirtyState.sections.length === 0) {
+            setSyncStatus("synced");
+          } else {
+            setSyncStatus("pending");
+          }
+          setSyncMessage(`Đã kiểm tra Cloud lúc ${nowLabel} — dữ liệu mới nhất (0 KB Egress)`);
+          if (!silent) {
+            showToastSuccess(`Dữ liệu đã ở bản mới nhất (${nowLabel} • tiết kiệm 100% Egress)`);
+          }
+          return true;
+        }
+
+        const getSince = (sec: SyncSectionKey) =>
+          modes[sec] === "delta" ? cursors[sec] : null;
+
+        const [
+          resWorkers,
+          resAtt,
+          resProds,
+          resLogs,
+          resPlan,
+          resTargets,
+          resM25,
+          resM26,
+          resImeis,
+          resQuality,
+        ] = await Promise.all([
+          modes.workers === "skip" ? Promise.resolve(null) : fetchWorkersDelta(getSince("workers")),
+          modes.attendance === "skip" ? Promise.resolve(null) : fetchAttendanceDelta(getSince("attendance")),
+          modes.products === "skip" ? Promise.resolve(null) : fetchProductsDelta(getSince("products")),
+          modes.logs === "skip" ? Promise.resolve(null) : fetchProductionLogsDelta(getSince("logs")),
+          modes.plan === "skip" ? Promise.resolve(null) : fetchMonthlyPlanDelta(getSince("plan")),
+          modes.targets === "skip" ? Promise.resolve(null) : fetchMonthlyTargetsDelta(getSince("targets")),
+          modes.metrics2025 === "skip" ? Promise.resolve(null) : fetchMonthlyMetricsDelta(2025, getSince("metrics2025")),
+          modes.metrics2026 === "skip" ? Promise.resolve(null) : fetchMonthlyMetricsDelta(2026, getSince("metrics2026")),
+          modes.imeis === "skip" ? Promise.resolve(null) : fetchImeiRecordsDelta(getSince("imeis")),
+          modes.quality === "skip" ? Promise.resolve(null) : fetchQualityReportsDelta(getSince("quality")),
+        ]);
+
+        const nextCursors: TableSyncCursors = { ...cursors };
+        const nowIsoFallback = new Date().toISOString();
+        const pulledSections = new Set<SyncSectionKey>();
+        let updatedRowCount = 0;
+
+        isHydratingRef.current = true;
+
+        // 1. Workers
+        if (resWorkers) {
+          if (modes.workers === "full") {
+            if (resWorkers.items && resWorkers.items.length > 0) {
+              prevWorkersRef.current = resWorkers.items;
+              setWorkers(resWorkers.items);
+              updatedRowCount += resWorkers.items.length;
+              pulledSections.add("workers");
+            }
+          } else if (resWorkers.items && resWorkers.items.length > 0) {
+            const merged = mergeByKey(prevWorkersRef.current, resWorkers.items, (w) => w.id);
+            prevWorkersRef.current = merged;
+            setWorkers(merged);
+            updatedRowCount += resWorkers.items.length;
+            pulledSections.add("workers");
+          }
+          nextCursors.workers = resWorkers.maxUpdatedAt || wmData?.workers?.max_at || nextCursors.workers || nowIsoFallback;
+        }
+
+        // 2. Attendance
+        if (resAtt) {
+          if (modes.attendance === "full") {
+            if (resAtt.items) {
+              prevAttRef.current = resAtt.items;
+              setAttendanceLogs(resAtt.items);
+              updatedRowCount += resAtt.items.length;
+              pulledSections.add("attendance");
+            }
+          } else if (resAtt.items && resAtt.items.length > 0) {
+            const merged = mergeByKey(prevAttRef.current, resAtt.items, (a) => a.id).sort((a, b) =>
+              b.date.localeCompare(a.date)
+            );
+            prevAttRef.current = merged;
+            setAttendanceLogs(merged);
+            updatedRowCount += resAtt.items.length;
+            pulledSections.add("attendance");
+          }
+          nextCursors.attendance = resAtt.maxUpdatedAt || wmData?.attendance?.max_at || nextCursors.attendance || nowIsoFallback;
+        }
+
+        // 3. Products
+        let latestProducts = productsRef.current;
+        if (resProds) {
+          if (modes.products === "full") {
+            if (resProds.items && resProds.items.length > 0) {
+              latestProducts = deduplicateProductDefinitions(resProds.items);
+              setProducts(latestProducts);
+              updatedRowCount += resProds.items.length;
+              pulledSections.add("products");
+            }
+          } else if (resProds.items && resProds.items.length > 0) {
+            latestProducts = deduplicateProductDefinitions(
+              mergeByKey(productsRef.current, resProds.items, (p) => p.id)
+            );
+            setProducts(latestProducts);
+            updatedRowCount += resProds.items.length;
+            pulledSections.add("products");
+          }
+          nextCursors.products = resProds.maxUpdatedAt || wmData?.products?.max_at || nextCursors.products || nowIsoFallback;
+        }
+
+        // 4. Monthly Plan (parse before refreshing LoggingTab form)
+        let latestPlan = prevPlanRef.current;
+        if (resPlan) {
+          if (resPlan.data) {
+            latestPlan = resPlan.data;
+            prevPlanRef.current = resPlan.data;
+            setMonthlyPlan(resPlan.data);
+            updatedRowCount += 1;
+            pulledSections.add("plan");
+          }
+          nextCursors.plan = resPlan.maxUpdatedAt || wmData?.plan?.max_at || nextCursors.plan || nowIsoFallback;
+        }
+
+        // 5. Production Logs + cập nhật in-place bảng nhập ca đang mở
+        if (resLogs) {
+          let finalLogs: ProductionLog[] | null = null;
+          if (modes.logs === "full") {
+            if (resLogs.items.length > 0 || (wmData?.logs?.cnt === 0 && cursors.logs !== null)) {
+              finalLogs = resLogs.items;
+              updatedRowCount += resLogs.items.length;
+              pulledSections.add("logs");
+            }
+          } else if (resLogs.items.length > 0) {
+            finalLogs = mergeByKey(logsRef.current, resLogs.items, (l) => l.id).sort((a, b) =>
+              b.date.localeCompare(a.date)
+            );
+            updatedRowCount += resLogs.items.length;
+            pulledSections.add("logs");
+          }
+
+          if (finalLogs) {
+            logsRef.current = finalLogs;
+            setProductionLogs(finalLogs);
+
+            const curDate = formDateRef.current;
+            const curShift = formShiftRef.current;
+            const dayLogs = finalLogs.filter(
+              (l) => l.date === curDate && (!curShift || l.shift === curShift)
+            );
+            if (dayLogs.length > 0) {
+              const ym = curDate.slice(0, 7);
+              const dayNum = parseInt(curDate.split("-")[2], 10);
+              const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
+                id: l.id || `item-${curDate}-${idx}`,
+                productId: l.productId,
+                dailyPlan:
+                  l.dailyPlan ??
+                  getPlanQtyForProductDay(latestPlan, ym, l.productId, dayNum, latestProducts),
+                delayedWeeklyQty: l.delayedWeeklyQty,
+                hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
+              }));
+              setFormModelItems(deduplicateFormModelItems(refreshedItems, latestProducts));
+
+              const extraSlots: string[] = [];
+              dayLogs.forEach((l) => {
+                if (l.hourlyActuals) {
+                  Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+                }
+              });
+              if (extraSlots.length > 0) {
+                setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
+              }
+
+              const buildWorkerMapFromCloud = (
+                group: ProductGroup,
+                kind: "official" | "seasonal"
+              ): Record<string, number> => {
+                const map: Record<string, number> = {};
+                const groupLogs = finalLogs!.filter(
+                  (l) =>
+                    l.date === curDate &&
+                    (!curShift || l.shift === curShift) &&
+                    l.productGroup === group
+                );
+                if (groupLogs.length === 0) return map;
+                const refLog =
+                  groupLogs.find((l) =>
+                    kind === "official"
+                      ? l.hourlyOfficialWorkers && Object.keys(l.hourlyOfficialWorkers).length > 0
+                      : l.hourlySeasonalWorkers && Object.keys(l.hourlySeasonalWorkers).length > 0
+                  ) || groupLogs[0];
+                const source =
+                  kind === "official" ? refLog.hourlyOfficialWorkers : refLog.hourlySeasonalWorkers;
+                if (source && Object.keys(source).length > 0) {
+                  return { ...source };
+                }
+                const count =
+                  kind === "official"
+                    ? groupLogs.reduce((s, l) => s + (l.officialWorkers || 0), 0)
+                    : groupLogs.reduce((s, l) => s + (l.seasonalWorkers || 0), 0);
+                if (count > 0) {
+                  [
+                    "8h-9h",
+                    "9h-10h",
+                    "10h-11h",
+                    "11h-12h",
+                    "13h-14h",
+                    "14h-15h",
+                    "15h-16h",
+                    "16h-17h",
+                  ].forEach((s) => {
+                    map[s] = count;
+                  });
+                }
+                return map;
+              };
+
+              setFormOfficialWorkersRO(buildWorkerMapFromCloud("MLN", "official"));
+              setFormSeasonalWorkersRO(buildWorkerMapFromCloud("MLN", "seasonal"));
+              setFormOfficialWorkersRMA(buildWorkerMapFromCloud("RMA", "official"));
+              setFormSeasonalWorkersRMA(buildWorkerMapFromCloud("RMA", "seasonal"));
+              setFormOfficialWorkersBG(buildWorkerMapFromCloud("BG", "official"));
+              setFormSeasonalWorkersBG(buildWorkerMapFromCloud("BG", "seasonal"));
+            }
+          }
+          nextCursors.logs = resLogs.maxUpdatedAt || wmData?.logs?.max_at || nextCursors.logs || nowIsoFallback;
+        }
+
+        // 6. Monthly Targets
+        if (resTargets) {
+          if (resTargets.data) {
+            prevTargetsRef.current = resTargets.data;
+            setMonthlyTargets(resTargets.data);
+            updatedRowCount += 1;
+            pulledSections.add("targets");
+          }
+          nextCursors.targets = resTargets.maxUpdatedAt || wmData?.targets?.max_at || nextCursors.targets || nowIsoFallback;
+        }
+
+        // 7. Metrics 2025 & 2026
+        if (resM25) {
+          if (resM25.data && resM25.data.length > 0) {
+            prevM25Ref.current = resM25.data;
+            setMetrics2025(resM25.data);
+            updatedRowCount += 1;
+            pulledSections.add("metrics2025");
+          }
+          nextCursors.metrics2025 = resM25.maxUpdatedAt || wmData?.metrics2025?.max_at || nextCursors.metrics2025 || nowIsoFallback;
+        }
+        if (resM26) {
+          if (resM26.data && resM26.data.length > 0) {
+            prevM26Ref.current = resM26.data;
+            setMetrics2026(resM26.data);
+            updatedRowCount += 1;
+            pulledSections.add("metrics2026");
+          }
+          nextCursors.metrics2026 = resM26.maxUpdatedAt || wmData?.metrics2026?.max_at || nextCursors.metrics2026 || nowIsoFallback;
+        }
+
+        // 8. IMEIs
+        if (resImeis && !resImeis.skipped) {
+          if (modes.imeis === "full") {
+            setDeclaredImeis(resImeis.declared);
+            setScannedImeis(resImeis.scanned);
+            declaredImeisRef.current = resImeis.declared;
+            scannedImeisRef.current = resImeis.scanned;
+            updatedRowCount += resImeis.declared.length + resImeis.scanned.length;
+            pulledSections.add("imeis");
+          } else if (resImeis.declared.length > 0 || resImeis.scanned.length > 0) {
+            const nextDeclared = mergeByKey(
+              declaredImeisRef.current,
+              resImeis.declared,
+              (d) => d.imei
+            );
+            const nextScanned = mergeByKey(
+              scannedImeisRef.current,
+              resImeis.scanned,
+              (s) => s.id
+            );
+            declaredImeisRef.current = nextDeclared;
+            scannedImeisRef.current = nextScanned;
+            setDeclaredImeis(nextDeclared);
+            setScannedImeis(nextScanned);
+            updatedRowCount += resImeis.declared.length + resImeis.scanned.length;
+            pulledSections.add("imeis");
+          }
+          nextCursors.imeis = resImeis.maxUpdatedAt || wmData?.imeis?.max_at || nextCursors.imeis || nowIsoFallback;
+        }
+
+        // 9. Quality Reports
+        if (resQuality) {
+          if (resQuality.bundle) {
+            if (resQuality.bundle.monthlyScrap.length > 0) setMonthlyScrap(resQuality.bundle.monthlyScrap);
+            if (resQuality.bundle.weeklyScrap.length > 0) setWeeklyScrap(resQuality.bundle.weeklyScrap);
+            if (resQuality.bundle.monthlyDclrError.length > 0) setMonthlyDclrError(resQuality.bundle.monthlyDclrError);
+            if (resQuality.bundle.weeklyDclrError.length > 0) setWeeklyDclrError(resQuality.bundle.weeklyDclrError);
+            updatedRowCount += 1;
+            pulledSections.add("quality");
+          }
+          nextCursors.quality = resQuality.maxUpdatedAt || wmData?.quality?.max_at || nextCursors.quality || nowIsoFallback;
+        }
+
+        tableCursorsRef.current = nextCursors;
+        writeTableCursors(nextCursors);
+
+        if (forceFull) {
+          setDirtyState(EMPTY_DIRTY_STATE);
+          writeDirtyState(EMPTY_DIRTY_STATE);
+          setSyncStatus("synced");
+        } else {
+          const remaining = dirtyState.sections.filter((s) => !pulledSections.has(s));
+          if (remaining.length !== dirtyState.sections.length) {
+            const cleanedDirty: DirtySyncState = {
+              ...dirtyState,
+              sections: remaining,
+              ...(pulledSections.has("logs") ? { upsertedLogIds: [], deletedLogIds: [] } : {}),
+              ...(pulledSections.has("workers") ? { upsertedWorkerIds: [], deletedWorkerIds: [] } : {}),
+              ...(pulledSections.has("attendance") ? { upsertedAttendanceIds: [], deletedAttendanceIds: [] } : {}),
+              ...(pulledSections.has("products") ? { upsertedProductIds: [], deletedProductIds: [] } : {}),
+              ...(pulledSections.has("imeis") ? { upsertedImeiKeys: [], deletedImeiKeys: [], clearedImeiTypes: [] } : {}),
+            };
+            setDirtyState(cleanedDirty);
+            writeDirtyState(cleanedDirty);
+            setSyncStatus(remaining.length === 0 ? "synced" : "pending");
+          } else {
+            setSyncStatus(dirtyState.sections.length === 0 ? "synced" : "pending");
+          }
+        }
 
         const nowLabel = new Date().toLocaleTimeString("vi-VN");
         setLastSyncAt(nowLabel);
         writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
-        setSyncStatus("synced");
-        setSyncMessage(`Đã kéo dữ liệu mới nhất từ Cloud lúc ${nowLabel}`);
+        setSyncMessage(
+          updatedRowCount > 0
+            ? `Đã kéo ${updatedRowCount} dòng mới (${sectionsToFetch.length} bảng) lúc ${nowLabel}`
+            : `Đã đồng bộ Cloud lúc ${nowLabel} (Dữ liệu mới nhất)`
+        );
 
         setTimeout(() => {
           isHydratingRef.current = false;
         }, 50);
 
         if (!silent) {
-          showToastSuccess(`Đã kéo dữ liệu mới nhất từ Supabase (${nowLabel})`);
+          showToastSuccess(
+            updatedRowCount > 0
+              ? `Đã kéo ${updatedRowCount} dòng mới nhất từ Supabase (${nowLabel})`
+              : `Dữ liệu trên máy đã khớp mới nhất với Supabase (${nowLabel})`
+          );
         }
         return true;
       } catch (e: any) {
@@ -830,11 +1188,58 @@ export function useAppLogic() {
         showToastError(friendly);
         return false;
       } finally {
+        syncInFlightRef.current = false;
         setIsInitialLoading(false);
       }
     },
-    [showToastError, showToastSuccess]
+    [dirtyState, showToastError, showToastSuccess]
   );
+
+  // Đồng bộ riêng phần Nhân sự & Điểm danh (không tải lại 8 bảng còn lại)
+  const refreshPersonnelFromCloud = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      showToastSuccess("Đang chạy chế độ Local Cache (chưa cấu hình Supabase).");
+      return;
+    }
+    try {
+      const wCursor = tableCursorsRef.current.workers;
+      const aCursor = tableCursorsRef.current.attendance;
+      const [resW, resA] = await Promise.all([
+        fetchWorkersDelta(wCursor),
+        fetchAttendanceDelta(aCursor),
+      ]);
+      isHydratingRef.current = true;
+      if (resW.items && resW.items.length > 0) {
+        const mergedW = wCursor
+          ? mergeByKey(prevWorkersRef.current, resW.items, (w) => w.id)
+          : resW.items;
+        prevWorkersRef.current = mergedW;
+        setWorkers(mergedW);
+      }
+      if (resA.items && resA.items.length > 0) {
+        const mergedA = aCursor
+          ? mergeByKey(prevAttRef.current, resA.items, (a) => a.id).sort((a, b) =>
+              b.date.localeCompare(a.date)
+            )
+          : resA.items;
+        prevAttRef.current = mergedA;
+        setAttendanceLogs(mergedA);
+      }
+      const nextCursors: TableSyncCursors = {
+        ...tableCursorsRef.current,
+        workers: resW.maxUpdatedAt || wCursor || new Date().toISOString(),
+        attendance: resA.maxUpdatedAt || aCursor || new Date().toISOString(),
+      };
+      tableCursorsRef.current = nextCursors;
+      writeTableCursors(nextCursors);
+      setTimeout(() => {
+        isHydratingRef.current = false;
+      }, 50);
+    } catch (e: any) {
+      isHydratingRef.current = false;
+      showToastError(formatSupabaseError(e, "Lỗi tải nhân sự & điểm danh từ Supabase"));
+    }
+  }, [showToastError, showToastSuccess]);
 
   // Khởi tạo cấu hình runtime từ /api/supabase-config (nếu chưa có trong Vite env) và chỉ tải Cloud 1 lần nếu là máy mới
   useEffect(() => {
@@ -1590,7 +1995,7 @@ export function useAppLogic() {
       const groupTotalsEq: Record<ProductGroup, number> = { MLN: 0, BG: 0, RMA: 0 };
       const resolvedRows = itemsToSave.map((item) => {
         const prod = findProductByIdOrCode(item.productId, products) || products[0];
-        const cleanHourly = canonicalizeHourlyActuals(item.hourlyActuals);
+        const cleanHourly = compactNumberMap(canonicalizeHourlyActuals(item.hourlyActuals));
         const actualUnits = calculateModelTotalActual(cleanHourly, formSlots);
         const factor = resolveLogEquivalentFactor(
           { productId: prod.id, productName: prod.name, equivalentFactor: prod.factor },
@@ -1622,18 +2027,20 @@ export function useAppLogic() {
             : effectiveGroup === "RMA"
             ? formSeasonalCountRMA
             : formSeasonalCountRO;
-        const hOfficial =
+        const hOfficial = compactNumberMap(
           effectiveGroup === "BG"
             ? formOfficialWorkersBG
             : effectiveGroup === "RMA"
             ? formOfficialWorkersRMA
-            : formOfficialWorkersRO;
-        const hSeasonal =
+            : formOfficialWorkersRO
+        );
+        const hSeasonal = compactNumberMap(
           effectiveGroup === "BG"
             ? formSeasonalWorkersBG
             : effectiveGroup === "RMA"
             ? formSeasonalWorkersRMA
-            : formSeasonalWorkersRO;
+            : formSeasonalWorkersRO
+        );
 
         const totalDivEq = groupTotalsEq[effectiveGroup] || 0;
         const divRowCount = Math.max(
@@ -1689,16 +2096,19 @@ export function useAppLogic() {
         };
 
         if (existingIdx >= 0) {
-          nextLogs[existingIdx] = newRecord;
-          changedLogIds.push(recId);
+          if (!isProductionLogSame(nextLogs[existingIdx], newRecord)) {
+            nextLogs[existingIdx] = newRecord;
+            changedLogIds.push(recId);
+          }
         } else if (actualUnits > 0 || (item.dailyPlan || 0) > 0) {
           nextLogs.unshift(newRecord);
           changedLogIds.push(recId);
         }
       });
 
-      setProductionLogs(nextLogs);
-      if (changedLogIds.length > 0 || removedLogIds.length > 0) {
+      const hasLogStateChanges = changedLogIds.length > 0 || removedLogIds.length > 0;
+      if (hasLogStateChanges) {
+        setProductionLogs(nextLogs);
         markDirty("logs", {
           upsertedLogIds: changedLogIds,
           deletedLogIds: removedLogIds,
@@ -3838,6 +4248,7 @@ export function useAppLogic() {
     dirtyCount: dirtyState.sections.length,
     lastSyncAt,
     refreshFromCloud,
+    refreshPersonnelFromCloud,
     syncTwoWay,
     pushDirtyToSupabase,
     handleSaveAndPushProductionResult,

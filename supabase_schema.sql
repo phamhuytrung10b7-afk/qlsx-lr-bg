@@ -210,7 +210,75 @@ DROP POLICY IF EXISTS "Cho phep doc ghi quality_reports" ON public.quality_repor
 CREATE POLICY "Cho phep doc ghi quality_reports" ON public.quality_reports FOR ALL USING (true) WITH CHECK (true);
 
 -- ====================================================================
+-- CHỈ MỤC TỐI ƯU DELTA SYNC & QUERY FREE TIER (TRÁNH FULL TABLE SCAN)
+-- ====================================================================
+CREATE INDEX IF NOT EXISTS idx_workers_updated_at ON public.workers(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_attendance_updated_at ON public.attendance_records(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_products_updated_at ON public.products(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_production_logs_updated_at ON public.production_logs(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_imei_records_updated_at ON public.imei_records(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_monthly_plan_updated_at ON public.monthly_plan(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_monthly_targets_updated_at ON public.monthly_targets(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_monthly_metrics_updated_at ON public.monthly_metrics(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_quality_reports_updated_at ON public.quality_reports(updated_at DESC);
+
+-- ====================================================================
+-- HÀM RPC 1-QUERY KIỂM TRA THAY ĐỔI (GIẢM ~90% EGRESS & LOG QUERY)
+-- Khi bấm "Đồng bộ Cloud", app gọi hàm này (~280 bytes) để biết chính xác
+-- bảng nào có dữ liệu mới thay vì tải lại toàn bộ 10 bảng.
+-- ====================================================================
+CREATE OR REPLACE FUNCTION public.get_sync_watermark()
+RETURNS JSONB
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+AS $$
+  SELECT jsonb_build_object(
+    'workers', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.workers),
+      'cnt', (SELECT COUNT(*) FROM public.workers)
+    ),
+    'attendance', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.attendance_records),
+      'cnt', (SELECT COUNT(*) FROM public.attendance_records)
+    ),
+    'products', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.products),
+      'cnt', (SELECT COUNT(*) FROM public.products)
+    ),
+    'logs', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.production_logs),
+      'cnt', (SELECT COUNT(*) FROM public.production_logs)
+    ),
+    'plan', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.monthly_plan WHERE id = 'default_plan'),
+      'cnt', (SELECT COUNT(*) FROM public.monthly_plan)
+    ),
+    'targets', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.monthly_targets WHERE id = 'default_targets'),
+      'cnt', (SELECT COUNT(*) FROM public.monthly_targets)
+    ),
+    'metrics2025', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.monthly_metrics WHERE id = 'metrics_2025')
+    ),
+    'metrics2026', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.monthly_metrics WHERE id = 'metrics_2026')
+    ),
+    'imeis', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.imei_records),
+      'cnt', (SELECT COUNT(*) FROM public.imei_records)
+    ),
+    'quality', jsonb_build_object(
+      'max_at', (SELECT MAX(updated_at) FROM public.quality_reports WHERE id = 'default_quality'),
+      'cnt', (SELECT COUNT(*) FROM public.quality_reports)
+    )
+  );
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_sync_watermark() TO anon, authenticated;
+
+-- ====================================================================
 -- LƯU Ý TỐI ƯU FREE TIER:
--- KHÔNG kích hoạt supabase_realtime để tránh tốn kết nối WebSocket & log query.
--- Ứng dụng đồng bộ theo cơ chế bấm nút (Manual Sync) & chỉ đẩy phần thay đổi.
+-- KHÔNG kích hoạt supabase_realtime để tránh tốn kết nối WebSocket & replication log.
+-- Ứng dụng đồng bộ theo cơ chế bấm nút (Manual Delta Sync) & chỉ đẩy phần thay đổi.
 -- ====================================================================

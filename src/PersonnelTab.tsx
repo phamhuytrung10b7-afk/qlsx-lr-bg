@@ -11,6 +11,7 @@ interface PersonnelTabProps {
   workers: Worker[];
   setWorkers: React.Dispatch<React.SetStateAction<Worker[]>>;
   fetchWorkers?: () => Promise<void>;
+  refreshPersonnelFromCloud?: () => Promise<void>;
   attendanceLogs: AttendanceRecord[];
   setAttendanceLogs: React.Dispatch<React.SetStateAction<AttendanceRecord[]>>;
   syncTwoWay?: () => Promise<void>;
@@ -22,6 +23,7 @@ export const PersonnelTab: React.FC<PersonnelTabProps> = ({
   workers,
   setWorkers,
   fetchWorkers,
+  refreshPersonnelFromCloud,
   attendanceLogs,
   setAttendanceLogs,
   syncTwoWay,
@@ -164,12 +166,15 @@ export const PersonnelTab: React.FC<PersonnelTabProps> = ({
     }
     setIsRefreshing(true);
     try {
-      if (syncTwoWay) {
-        await syncTwoWay();
-        showToast("Đã đồng bộ 2 chiều nhân sự & chấm công với Supabase Cloud!", "success");
+      if (refreshPersonnelFromCloud) {
+        await refreshPersonnelFromCloud();
+        showToast("Đã đồng bộ nhanh nhân sự & điểm danh mới nhất từ Supabase!", "success");
       } else if (fetchWorkers) {
         await fetchWorkers();
         showToast("Đã đồng bộ lại danh sách nhân sự mới nhất từ Supabase Cloud!", "success");
+      } else if (syncTwoWay) {
+        await syncTwoWay();
+        showToast("Đã đồng bộ 2 chiều nhân sự & chấm công với Supabase Cloud!", "success");
       } else {
         const fresh = await storage.getWorkers();
         if (fresh) setWorkers(fresh);
