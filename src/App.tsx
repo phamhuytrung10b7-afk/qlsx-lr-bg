@@ -356,6 +356,8 @@ export default function App() {
     refreshFromCloud,
     syncTwoWay,
     pushDirtyToSupabase,
+    handleSaveAndPushProductionResult,
+    isSavingProductionCloud,
     isSupabaseConfigured,
     syncHistoryFromLogs,
     syncEntireSystem,
@@ -406,13 +408,13 @@ export default function App() {
               </p>
             </div>
 
-            {/* Right: Supabase Manual Sync Control (Zero Realtime) */}
+            {/* Right: Supabase Manual Pull Control (Zero Page Reload, Zero Realtime) */}
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   if (isSupabaseConfigured) {
-                    syncTwoWay();
+                    refreshFromCloud(false);
                   } else {
                     setActiveTab("system-data");
                     setToastSuccess("Chưa phát hiện khóa Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY). Xem hướng dẫn cài đặt ở tab Dữ Liệu Hệ Thống.");
@@ -424,28 +426,30 @@ export default function App() {
                     ? 'bg-sky-50 border-sky-400 text-sky-800'
                     : syncStatus === 'error'
                     ? 'bg-rose-50 border-rose-400 text-rose-800 hover:bg-rose-100'
-                    : !isSupabaseConfigured || syncStatus === 'pending' || dirtyCount > 0
+                    : !isSupabaseConfigured
                     ? 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100'
                     : 'bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100'
                 }`}
-                title={syncMessage}
+                title={
+                  isSupabaseConfigured
+                    ? `Kéo dữ liệu mới nhất từ máy chủ Supabase về (không tải lại trang)${lastSyncAt ? ` • Lần cuối: ${lastSyncAt}` : ""}`
+                    : syncMessage
+                }
               >
                 {syncStatus === 'syncing' ? (
                   <RefreshCw className="w-3.5 h-3.5 text-sky-600 animate-spin shrink-0" />
                 ) : syncStatus === 'error' ? (
                   <CloudOff className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                 ) : (
-                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${!isSupabaseConfigured || dirtyCount > 0 ? 'text-amber-600' : 'text-emerald-600'}`} />
+                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${!isSupabaseConfigured ? 'text-amber-600' : 'text-emerald-600'}`} />
                 )}
                 <span className="font-bold text-xs whitespace-nowrap">
                   {syncStatus === 'syncing'
-                    ? 'Đang đồng bộ...'
+                    ? 'Đang kéo Cloud...'
                     : syncStatus === 'error'
                     ? 'Lỗi Cloud (Thử lại)'
                     : !isSupabaseConfigured
                     ? 'Đồng bộ Cloud (Chưa kết nối)'
-                    : dirtyCount > 0
-                    ? `Đồng bộ Cloud (${dirtyCount})`
                     : 'Đồng bộ Cloud'}
                 </span>
                 {syncStatus !== 'syncing' && (
@@ -887,6 +891,8 @@ export default function App() {
       handleCommitItemDailyPlan={handleCommitItemDailyPlan}
       handleCommitWorkerDraft={handleCommitWorkerDraft}
       handleDeduplicateLogs={handleDeduplicateLogs}
+      handleSaveAndPushProductionResult={handleSaveAndPushProductionResult}
+      isSavingProductionCloud={isSavingProductionCloud}
     />
   )}
 

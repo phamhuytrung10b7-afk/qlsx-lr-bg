@@ -229,6 +229,9 @@ export function useAppLogic() {
   // Hydration & Mount Guards để tuyệt đối không bật dirty / bắn query khi khởi tạo hoặc tải Cloud
   const hasMountedRef = useRef(false);
   const isHydratingRef = useRef(false);
+  const formDateRef = useRef<string>(todayStr);
+  const formShiftRef = useRef<string>("Ca HC (08:00 - 17:00)");
+  const [isSavingProductionCloud, setIsSavingProductionCloud] = useState(false);
 
   const showToastSuccess = useCallback((msg: string) => {
     setToastSuccess(msg);
@@ -397,7 +400,9 @@ export function useAppLogic() {
     setStorageInfo(getLocalStorageUsage());
   }, [attendanceLogs, markDirty]);
 
+  const productsRef = useRef<ProductDefinition[]>(products);
   useEffect(() => {
+    productsRef.current = products;
     writeLS(LS_KEYS.PRODUCTS, products);
     setStorageInfo(getLocalStorageUsage());
   }, [products]);
@@ -701,6 +706,77 @@ export function useAppLogic() {
         }
         if (cloudLogs && cloudLogs.length > 0) {
           setProductionLogs(cloudLogs);
+          const curDate = formDateRef.current;
+          const curShift = formShiftRef.current;
+          const activeProds =
+            cloudProds && cloudProds.length > 0
+              ? deduplicateProductDefinitions(cloudProds)
+              : productsRef.current;
+          const activePlan = cloudPlan || prevPlanRef.current;
+          const dayLogs = cloudLogs.filter(
+            (l) => l.date === curDate && (!curShift || l.shift === curShift)
+          );
+          if (dayLogs.length > 0) {
+            const ym = curDate.slice(0, 7);
+            const dayNum = parseInt(curDate.split("-")[2], 10);
+            const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
+              id: l.id || `item-${curDate}-${idx}`,
+              productId: l.productId,
+              dailyPlan:
+                l.dailyPlan ?? getPlanQtyForProductDay(activePlan, ym, l.productId, dayNum, activeProds),
+              delayedWeeklyQty: l.delayedWeeklyQty,
+              hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
+            }));
+            setFormModelItems(deduplicateFormModelItems(refreshedItems, activeProds));
+
+            const extraSlots: string[] = [];
+            dayLogs.forEach((l) => {
+              if (l.hourlyActuals) {
+                Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+              }
+            });
+            if (extraSlots.length > 0) {
+              setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
+            }
+
+            const buildWorkerMapFromCloud = (
+              group: ProductGroup,
+              kind: "official" | "seasonal"
+            ): Record<string, number> => {
+              const map: Record<string, number> = {};
+              const groupLogs = cloudLogs.filter(
+                (l) => l.date === curDate && (!curShift || l.shift === curShift) && l.productGroup === group
+              );
+              if (groupLogs.length === 0) return map;
+              const refLog =
+                groupLogs.find((l) =>
+                  kind === "official"
+                    ? l.hourlyOfficialWorkers && Object.keys(l.hourlyOfficialWorkers).length > 0
+                    : l.hourlySeasonalWorkers && Object.keys(l.hourlySeasonalWorkers).length > 0
+                ) || groupLogs[0];
+              const source = kind === "official" ? refLog.hourlyOfficialWorkers : refLog.hourlySeasonalWorkers;
+              if (source && Object.keys(source).length > 0) {
+                return { ...source };
+              }
+              const count =
+                kind === "official"
+                  ? groupLogs.reduce((s, l) => s + (l.officialWorkers || 0), 0)
+                  : groupLogs.reduce((s, l) => s + (l.seasonalWorkers || 0), 0);
+              if (count > 0) {
+                ["8h-9h", "9h-10h", "10h-11h", "11h-12h", "13h-14h", "14h-15h", "15h-16h", "16h-17h"].forEach((s) => {
+                  map[s] = count;
+                });
+              }
+              return map;
+            };
+
+            setFormOfficialWorkersRO(buildWorkerMapFromCloud("MLN", "official"));
+            setFormSeasonalWorkersRO(buildWorkerMapFromCloud("MLN", "seasonal"));
+            setFormOfficialWorkersRMA(buildWorkerMapFromCloud("RMA", "official"));
+            setFormSeasonalWorkersRMA(buildWorkerMapFromCloud("RMA", "seasonal"));
+            setFormOfficialWorkersBG(buildWorkerMapFromCloud("BG", "official"));
+            setFormSeasonalWorkersBG(buildWorkerMapFromCloud("BG", "seasonal"));
+          }
         }
         if (cloudPlan) {
           prevPlanRef.current = cloudPlan;
@@ -736,14 +812,14 @@ export function useAppLogic() {
         setLastSyncAt(nowLabel);
         writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
         setSyncStatus("synced");
-        setSyncMessage(`Đã đồng bộ thủ công lúc ${nowLabel}`);
+        setSyncMessage(`Đã kéo dữ liệu mới nhất từ Cloud lúc ${nowLabel}`);
 
         setTimeout(() => {
           isHydratingRef.current = false;
         }, 50);
 
         if (!silent) {
-          showToastSuccess(`Đã tải dữ liệu mới nhất từ Supabase (${nowLabel})`);
+          showToastSuccess(`Đã kéo dữ liệu mới nhất từ Supabase (${nowLabel})`);
         }
         return true;
       } catch (e: any) {
@@ -922,6 +998,10 @@ export function useAppLogic() {
   // =========================================================================
   const [formDate, setFormDate] = useState<string>(todayStr);
   const [formShift, setFormShift] = useState<string>("Ca HC (08:00 - 17:00)");
+  useEffect(() => {
+    formDateRef.current = formDate;
+    formShiftRef.current = formShift;
+  }, [formDate, formShift]);
   const [formLineId, setFormLineId] = useState<string>("dcro");
   const [formTechnician, setFormTechnician] = useState<string>("Nguyễn Minh Hoàng Khiêm ( DCLR )");
   const [formSlots, setFormSlots] = useState<string[]>([...EXCEL_STANDARD_SLOTS]);
@@ -1625,8 +1705,9 @@ export function useAppLogic() {
         });
       }
       if (toastLabel) {
-        showToastSuccess(`${toastLabel} (Đã lưu cục bộ — bấm Đồng bộ để đẩy Cloud)`);
+        showToastSuccess(`${toastLabel} (Đã lưu cục bộ — bấm "Lưu kết quả sản xuất" để đẩy Cloud)`);
       }
+      return { nextLogs, changedLogIds, removedLogIds };
     },
     [
       formModelItems,
@@ -1662,11 +1743,135 @@ export function useAppLogic() {
     (e: React.FormEvent) => {
       e.preventDefault();
       commitFormToLogs(undefined, `Đã lưu nhật ký ca ngày ${formDate}`);
-      setFormMessage(`✅ Đã lưu nhật ký ca ngày ${formDate} vào bộ nhớ! Bấm "Đồng bộ Cloud" khi sẵn sàng đẩy lên Supabase.`);
+      setFormMessage(`✅ Đã lưu nhật ký ca ngày ${formDate} vào bộ nhớ! Bấm "Lưu kết quả sản xuất" để đẩy lên Supabase.`);
       setTimeout(() => setFormMessage(""), 3500);
     },
     [commitFormToLogs, formDate]
   );
+
+  const handleSaveAndPushProductionResult = useCallback(async () => {
+    const { nextLogs, changedLogIds, removedLogIds } = commitFormToLogs();
+    const deletedSet = new Set<string>([...dirtyState.deletedLogIds, ...removedLogIds]);
+    const deletedIds = Array.from(deletedSet);
+
+    const changedSet = new Set<string>(changedLogIds);
+    const pendingUpsertSet = new Set<string>(dirtyState.upsertedLogIds);
+    const logsToPush = nextLogs.filter(
+      (l) =>
+        !deletedSet.has(l.id) &&
+        ((l.date === formDate && l.shift === formShift) ||
+          changedSet.has(l.id) ||
+          pendingUpsertSet.has(l.id))
+    );
+
+    if (!isSupabaseConfigured) {
+      setSyncStatus("local");
+      const msg = `Đã lưu kết quả sản xuất ngày ${formDate} vào Local Cache (chưa kết nối Supabase).`;
+      setFormMessage(`✅ ${msg}`);
+      showToastSuccess(msg);
+      setTimeout(() => setFormMessage(""), 3500);
+      return;
+    }
+
+    const hasImeiDirty = dirtyState.sections.includes("imeis");
+    if (logsToPush.length === 0 && deletedIds.length === 0 && !hasImeiDirty) {
+      showToastSuccess(`Đã kiểm tra ca ngày ${formDate}: chưa có sản lượng hoặc KHSX ngày nào để đẩy lên Supabase.`);
+      return;
+    }
+
+    setIsSavingProductionCloud(true);
+    setSyncStatus("syncing");
+    try {
+      const tasks: Promise<void>[] = [];
+      let ops = 0;
+
+      if (deletedIds.length > 0) {
+        tasks.push(deleteProductionLogsBatch(deletedIds));
+        ops++;
+      }
+      if (logsToPush.length > 0) {
+        tasks.push(upsertProductionLogsDelta(logsToPush));
+        ops++;
+      }
+
+      if (hasImeiDirty) {
+        for (const t of dirtyState.clearedImeiTypes) {
+          tasks.push(clearImeiRecordsByType(t));
+          ops++;
+        }
+        if (dirtyState.deletedImeiKeys.length > 0) {
+          tasks.push(deleteImeiRecordsBatch(dirtyState.deletedImeiKeys));
+          ops++;
+        }
+        if (dirtyState.upsertedImeiKeys.length > 0) {
+          const declSet = new Set(
+            dirtyState.upsertedImeiKeys.filter((k) => k.startsWith("decl:")).map((k) => k.slice(5))
+          );
+          const scanSet = new Set(
+            dirtyState.upsertedImeiKeys.filter((k) => k.startsWith("scan:")).map((k) => k.slice(5))
+          );
+          const declRows = declaredImeis.filter((d) => declSet.has(d.imei));
+          const scanRows = scannedImeis.filter((s) => scanSet.has(s.id));
+          if (declRows.length > 0 || scanRows.length > 0) {
+            tasks.push(upsertImeiRecordsDelta(declRows, scanRows));
+            ops++;
+          }
+        } else if (
+          dirtyState.clearedImeiTypes.length === 0 &&
+          dirtyState.deletedImeiKeys.length === 0 &&
+          (declaredImeis.length > 0 || scannedImeis.length > 0)
+        ) {
+          tasks.push(upsertImeiRecordsDelta(declaredImeis, scannedImeis));
+          ops++;
+        }
+      }
+
+      await Promise.all(tasks);
+
+      const remainingSections = dirtyState.sections.filter(
+        (s) => s !== "logs" && (!hasImeiDirty || s !== "imeis")
+      );
+      const nextDirty: DirtySyncState = {
+        ...dirtyState,
+        sections: remainingSections,
+        upsertedLogIds: [],
+        deletedLogIds: [],
+        ...(hasImeiDirty
+          ? { upsertedImeiKeys: [], deletedImeiKeys: [], clearedImeiTypes: [] }
+          : {}),
+      };
+      setDirtyState(nextDirty);
+      writeDirtyState(nextDirty);
+
+      const nowLabel = new Date().toLocaleTimeString("vi-VN");
+      setLastSyncAt(nowLabel);
+      writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+      setSyncStatus(remainingSections.length === 0 ? "synced" : "pending");
+      setSyncMessage(`Đã lưu & đẩy kết quả sản xuất (${logsToPush.length} dòng) lên Supabase lúc ${nowLabel}`);
+
+      const successText = `Đã lưu & đẩy ${logsToPush.length} dòng kết quả sản xuất ngày ${formDate} lên Supabase!`;
+      setFormMessage(`✅ ${successText}`);
+      showToastSuccess(`${successText} (${ops} query)`);
+      setTimeout(() => setFormMessage(""), 4500);
+    } catch (e: any) {
+      const friendly = formatSupabaseError(e, "Lỗi đẩy kết quả sản xuất lên Supabase");
+      setSyncStatus("error");
+      setSyncMessage(friendly);
+      setFormMessage(`⚠️ ${friendly}`);
+      showToastError(friendly);
+    } finally {
+      setIsSavingProductionCloud(false);
+    }
+  }, [
+    commitFormToLogs,
+    dirtyState,
+    formDate,
+    formShift,
+    declaredImeis,
+    scannedImeis,
+    showToastSuccess,
+    showToastError,
+  ]);
 
   const handleCommitItemHourly = useCallback(
     (id: string, slot: string, value: number) => {
@@ -3635,6 +3840,8 @@ export function useAppLogic() {
     refreshFromCloud,
     syncTwoWay,
     pushDirtyToSupabase,
+    handleSaveAndPushProductionResult,
+    isSavingProductionCloud,
     isSupabaseConfigured: supabaseConfigured,
     syncEntireSystem: syncTwoWay,
     pushAllDataToSupabase,

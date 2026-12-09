@@ -6,7 +6,7 @@ import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
 } from 'recharts';
 import {
-  TrendingUp, Users, Award, Calendar, Layers, ChevronRight, Database, PlusCircle, Clock, Sparkles, Info, CheckCircle, RotateCcw, Sliders, Flame, Droplet, FileText, FileCheck, Building, ArrowRight, Calculator, FileSpreadsheet, Trash2, Edit, Pencil, X, Upload, Download, Check, AlertCircle, Zap, DollarSign, Activity, Lock, Unlock, History, ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw
+  TrendingUp, Users, Award, Calendar, Layers, ChevronRight, Database, PlusCircle, Clock, Sparkles, Info, CheckCircle, RotateCcw, Sliders, Flame, Droplet, FileText, FileCheck, Building, ArrowRight, Calculator, FileSpreadsheet, Trash2, Edit, Pencil, X, Upload, Download, Check, AlertCircle, Zap, DollarSign, Activity, Lock, Unlock, History, ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw, Cloud
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // Types might be needed, let's just use any for now or import from types
@@ -96,7 +96,9 @@ export const LoggingTab = ({
   handleCommitWorkerDraft,
   handleDeduplicateLogs,
   handleSyncModelsFromMonthlyPlan,
-  monthlyPlan
+  monthlyPlan,
+  handleSaveAndPushProductionResult,
+  isSavingProductionCloud
 }: any) => {
   const [isAddModelModalOpen, setIsAddModelModalOpen] = useState(false);
   const [modelSearchQuery, setModelSearchQuery] = useState("");
@@ -377,19 +379,35 @@ export const LoggingTab = ({
                       </div>
                     </div>
 
-                    {/* Status Indicator: Cơ chế Enter để lưu */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-900/80 border border-slate-800 rounded-lg text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="flex items-center gap-1.5 font-bold text-emerald-400 bg-emerald-950/80 border border-emerald-700/80 px-2.5 py-1 rounded text-[11px]">
-                          <Database className="w-3.5 h-3.5 text-emerald-400" /> Cơ chế: Nhấn Enter lưu vào máy • Bấm Đồng bộ Cloud khi xong ca
+                    {/* Status Indicator & Direct Push Button: Lưu kết quả sản xuất lên Supabase */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-slate-100 border border-slate-300 rounded-lg text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="flex items-center gap-1.5 font-bold text-emerald-800 bg-emerald-100 border border-emerald-300 px-2.5 py-1 rounded text-[11px]">
+                          <Database className="w-3.5 h-3.5 text-emerald-700" /> Nhấn Enter lưu ô vào máy • Bấm &quot;Lưu kết quả sản xuất&quot; để đẩy lên Supabase
                         </span>
-                        <span className="text-slate-400 text-[11px] hidden sm:inline">
-                          (Tiết kiệm 100% Query khi nhập liệu — NSLĐ tính tức thì)
+                        <span className="text-slate-600 text-[11px] hidden lg:inline">
+                          (Tiết kiệm Query khi nhập liệu — NSLĐ tính tức thì)
                         </span>
                       </div>
-                      <div className="text-[11px] font-mono text-slate-400 flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
-                        Phím tắt: <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-amber-300 font-bold">↵ Enter</kbd> lưu ô
+                      <div className="flex flex-wrap items-center gap-2.5 ml-auto">
+                        <div className="text-[11px] font-mono text-slate-600 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500"></span>
+                          Phím tắt: <kbd className="px-1.5 py-0.5 bg-white border border-slate-300 rounded text-slate-800 font-bold">↵ Enter</kbd> lưu ô
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleSaveAndPushProductionResult}
+                          disabled={isSavingProductionCloud}
+                          className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition duration-200 flex items-center justify-center gap-1.5 cursor-pointer text-xs shadow-sm whitespace-nowrap disabled:opacity-60"
+                          title="Lưu số liệu sản xuất hiện tại vào máy và đẩy trực tiếp lên Supabase Cloud"
+                        >
+                          {isSavingProductionCloud ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                          ) : (
+                            <Cloud className="w-3.5 h-3.5 shrink-0" />
+                          )}
+                          <span>{isSavingProductionCloud ? "Đang đẩy Supabase..." : "Lưu kết quả sản xuất"}</span>
+                        </button>
                       </div>
                     </div>
 
@@ -1326,12 +1344,25 @@ export const LoggingTab = ({
                       </div>
                     )}
 
-                    <div className="flex justify-end pt-1">
+                    <div className="flex flex-wrap justify-end items-center gap-3 pt-1">
                       <button
                         type="submit"
-                        className="px-6 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg transition duration-200 flex items-center justify-center gap-2 cursor-pointer text-[12px] uppercase tracking-wider shadow-lg shadow-rose-900/30"
+                        className="px-5 py-2 bg-rose-600 hover:bg-rose-500 text-white font-bold rounded-lg transition duration-200 flex items-center justify-center gap-2 cursor-pointer text-[12px] uppercase tracking-wider shadow-sm"
                       >
-                        <PlusCircle className="w-4 h-4" /> Lưu Nhật Ký Ca
+                        <PlusCircle className="w-4 h-4" /> Lưu Nhật Ký Ca (Máy)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveAndPushProductionResult}
+                        disabled={isSavingProductionCloud}
+                        className="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition duration-200 flex items-center justify-center gap-2 cursor-pointer text-[12px] uppercase tracking-wider shadow-sm disabled:opacity-60"
+                      >
+                        {isSavingProductionCloud ? (
+                          <RefreshCw className="w-4 h-4 animate-spin shrink-0" />
+                        ) : (
+                          <Cloud className="w-4 h-4 shrink-0" />
+                        )}
+                        <span>{isSavingProductionCloud ? "Đang đẩy lên Supabase..." : "Lưu kết quả sản xuất"}</span>
                       </button>
                     </div>
 
