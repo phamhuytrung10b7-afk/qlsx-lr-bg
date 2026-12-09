@@ -410,6 +410,16 @@ function mapLogFromDb(row: any): ProductionLog {
 }
 
 function mapLogToDb(log: ProductionLog) {
+  const hOfficial = compactNumberMap(log.hourlyOfficialWorkers);
+  const hSeasonal = compactNumberMap(log.hourlySeasonalWorkers);
+  const hWorkersRaw = compactNumberMap(log.hourlyWorkers);
+  // Chỉ lưu hourly_workers cho các khung giờ chưa có tách Chính thức / Thời vụ (tiết kiệm dung lượng JSONB)
+  const hWorkers: Record<string, number> = {};
+  Object.entries(hWorkersRaw).forEach(([slot, val]) => {
+    if (val > 0 && (hOfficial[slot] || 0) + (hSeasonal[slot] || 0) === 0) {
+      hWorkers[slot] = val;
+    }
+  });
   return {
     id: log.id,
     work_date: log.date,
@@ -434,8 +444,9 @@ function mapLogToDb(log: ProductionLog) {
     daily_plan: log.dailyPlan !== undefined ? Number(log.dailyPlan) || 0 : 0,
     delayed_weekly_qty: log.delayedWeeklyQty !== undefined ? Number(log.delayedWeeklyQty) : null,
     hourly_actuals: compactNumberMap(log.hourlyActuals),
-    hourly_official_workers: compactNumberMap(log.hourlyOfficialWorkers),
-    hourly_seasonal_workers: compactNumberMap(log.hourlySeasonalWorkers),
+    hourly_workers: hWorkers,
+    hourly_official_workers: hOfficial,
+    hourly_seasonal_workers: hSeasonal,
     updated_at: new Date().toISOString(),
   };
 }
@@ -645,7 +656,7 @@ export async function deleteProductsBatch(ids: string[]): Promise<void> {
 // =========================================================================
 
 const PRODUCTION_LOGS_SLIM_COLS =
-  'id,date,shift,line_id,line_name,product_id,product_name,product_group,actual_units,workers_count,official_workers,seasonal_workers,equivalent_factor,equivalent_products,labor_productivity_percent,technician_name,daily_plan,delayed_weekly_qty,hourly_actuals,hourly_official_workers,hourly_seasonal_workers,updated_at';
+  'id,date,shift,line_id,line_name,product_id,product_name,product_group,actual_units,workers_count,official_workers,seasonal_workers,equivalent_factor,equivalent_products,labor_productivity_percent,technician_name,daily_plan,delayed_weekly_qty,hourly_actuals,hourly_workers,hourly_official_workers,hourly_seasonal_workers,updated_at';
 
 export async function fetchProductionLogsDelta(since?: string | null): Promise<{
   items: ProductionLog[];

@@ -48,6 +48,8 @@ import {
   calculateModelTotalActual,
   canonicalizeHourlyActuals,
   resolveLogEquivalentFactor,
+  getSlotEffectiveWorkers,
+  extractGroupWorkerMaps,
 } from "./appUtils";
 import { isSupabaseConfigured, initRuntimeSupabaseConfig } from "./supabaseClient";
 import {
@@ -134,6 +136,7 @@ function isProductionLogSame(a: ProductionLog, b: ProductionLog): boolean {
     Number(a.dailyPlan || 0) === Number(b.dailyPlan || 0) &&
     (a.delayedWeeklyQty ?? null) === (b.delayedWeeklyQty ?? null) &&
     stableNumberMapEq(a.hourlyActuals, b.hourlyActuals) &&
+    stableNumberMapEq(a.hourlyWorkers, b.hourlyWorkers) &&
     stableNumberMapEq(a.hourlyOfficialWorkers, b.hourlyOfficialWorkers) &&
     stableNumberMapEq(a.hourlySeasonalWorkers, b.hourlySeasonalWorkers)
   );
@@ -996,64 +999,28 @@ export function useAppLogic() {
 
               const extraSlots: string[] = [];
               dayLogs.forEach((l) => {
-                if (l.hourlyActuals) {
-                  Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
-                }
+                if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+                if (l.hourlyWorkers) Object.keys(l.hourlyWorkers).forEach((s) => extraSlots.push(s));
+                if (l.hourlyOfficialWorkers) Object.keys(l.hourlyOfficialWorkers).forEach((s) => extraSlots.push(s));
+                if (l.hourlySeasonalWorkers) Object.keys(l.hourlySeasonalWorkers).forEach((s) => extraSlots.push(s));
               });
               if (extraSlots.length > 0) {
                 setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
               }
 
-              const buildWorkerMapFromCloud = (
-                group: ProductGroup,
-                kind: "official" | "seasonal"
-              ): Record<string, number> => {
-                const map: Record<string, number> = {};
-                const groupLogs = finalLogs!.filter(
-                  (l) =>
-                    l.date === curDate &&
-                    (!curShift || l.shift === curShift) &&
-                    l.productGroup === group
-                );
-                if (groupLogs.length === 0) return map;
-                const refLog =
-                  groupLogs.find((l) =>
-                    kind === "official"
-                      ? l.hourlyOfficialWorkers && Object.keys(l.hourlyOfficialWorkers).length > 0
-                      : l.hourlySeasonalWorkers && Object.keys(l.hourlySeasonalWorkers).length > 0
-                  ) || groupLogs[0];
-                const source =
-                  kind === "official" ? refLog.hourlyOfficialWorkers : refLog.hourlySeasonalWorkers;
-                if (source && Object.keys(source).length > 0) {
-                  return { ...source };
-                }
-                const count =
-                  kind === "official"
-                    ? groupLogs.reduce((s, l) => s + (l.officialWorkers || 0), 0)
-                    : groupLogs.reduce((s, l) => s + (l.seasonalWorkers || 0), 0);
-                if (count > 0) {
-                  [
-                    "8h-9h",
-                    "9h-10h",
-                    "10h-11h",
-                    "11h-12h",
-                    "13h-14h",
-                    "14h-15h",
-                    "15h-16h",
-                    "16h-17h",
-                  ].forEach((s) => {
-                    map[s] = count;
-                  });
-                }
-                return map;
-              };
+              const roMaps = extractGroupWorkerMaps(finalLogs, curDate, "MLN", curShift);
+              const rmaMaps = extractGroupWorkerMaps(finalLogs, curDate, "RMA", curShift);
+              const bgMaps = extractGroupWorkerMaps(finalLogs, curDate, "BG", curShift);
 
-              setFormOfficialWorkersRO(buildWorkerMapFromCloud("MLN", "official"));
-              setFormSeasonalWorkersRO(buildWorkerMapFromCloud("MLN", "seasonal"));
-              setFormOfficialWorkersRMA(buildWorkerMapFromCloud("RMA", "official"));
-              setFormSeasonalWorkersRMA(buildWorkerMapFromCloud("RMA", "seasonal"));
-              setFormOfficialWorkersBG(buildWorkerMapFromCloud("BG", "official"));
-              setFormSeasonalWorkersBG(buildWorkerMapFromCloud("BG", "seasonal"));
+              setFormOfficialWorkersRO(roMaps.official);
+              setFormSeasonalWorkersRO(roMaps.seasonal);
+              setFormHourlyWorkersRO(roMaps.total);
+              setFormOfficialWorkersRMA(rmaMaps.official);
+              setFormSeasonalWorkersRMA(rmaMaps.seasonal);
+              setFormHourlyWorkersRMA(rmaMaps.total);
+              setFormOfficialWorkersBG(bgMaps.official);
+              setFormSeasonalWorkersBG(bgMaps.seasonal);
+              setFormHourlyWorkersBG(bgMaps.total);
             }
           }
           nextCursors.logs = resLogs.maxUpdatedAt || wmData?.logs?.max_at || nextCursors.logs || nowIsoFallback;
@@ -1411,7 +1378,19 @@ export function useAppLogic() {
   }, [formDate, formShift]);
   const [formLineId, setFormLineId] = useState<string>("dcro");
   const [formTechnician, setFormTechnician] = useState<string>("Nguyễn Minh Hoàng Khiêm ( DCLR )");
-  const [formSlots, setFormSlots] = useState<string[]>([...EXCEL_STANDARD_SLOTS]);
+  const [formSlots, setFormSlots] = useState<string[]>(() => {
+    const dayLogs = productionLogs.filter((l) => l.date === todayStr);
+    const extra: string[] = [];
+    dayLogs.forEach((l) => {
+      if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extra.push(s));
+      if (l.hourlyWorkers) Object.keys(l.hourlyWorkers).forEach((s) => extra.push(s));
+      if (l.hourlyOfficialWorkers) Object.keys(l.hourlyOfficialWorkers).forEach((s) => extra.push(s));
+      if (l.hourlySeasonalWorkers) Object.keys(l.hourlySeasonalWorkers).forEach((s) => extra.push(s));
+    });
+    return extra.length > 0
+      ? deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extra])
+      : [...EXCEL_STANDARD_SLOTS];
+  });
   const [newSlotInput, setNewSlotInput] = useState<string>("");
   const [scanInput, setScanInput] = useState<string>("");
   const [formMessage, setFormMessage] = useState<string>("");
@@ -1439,53 +1418,32 @@ export function useAppLogic() {
     ];
   });
 
-  // Hourly worker allocations per slot (headcount per hour)
-  const buildWorkerMapFromLogs = useCallback(
-    (date: string, group: ProductGroup, kind: "official" | "seasonal"): Record<string, number> => {
-      const map: Record<string, number> = {};
-      const dayLogs = productionLogs.filter((l) => l.date === date && l.productGroup === group);
-      if (dayLogs.length === 0) return map;
-      const refLog = dayLogs.find((l) =>
-        kind === "official"
-          ? l.hourlyOfficialWorkers && Object.keys(l.hourlyOfficialWorkers).length > 0
-          : l.hourlySeasonalWorkers && Object.keys(l.hourlySeasonalWorkers).length > 0
-      ) || dayLogs[0];
-      const source = kind === "official" ? refLog.hourlyOfficialWorkers : refLog.hourlySeasonalWorkers;
-      if (source && Object.keys(source).length > 0) {
-        return { ...source };
-      }
-      const count =
-        kind === "official"
-          ? dayLogs.reduce((s, l) => s + (l.officialWorkers || 0), 0)
-          : dayLogs.reduce((s, l) => s + (l.seasonalWorkers || 0), 0);
-      if (count > 0) {
-        const daytimeSlots = ["8h-9h", "9h-10h", "10h-11h", "11h-12h", "13h-14h", "14h-15h", "15h-16h", "16h-17h"];
-        daytimeSlots.forEach((s) => {
-          map[s] = count;
-        });
-      }
-      return map;
-    },
-    [productionLogs]
-  );
-
   const [formOfficialWorkersRO, setFormOfficialWorkersRO] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "MLN", "official")
+    extractGroupWorkerMaps(productionLogs, todayStr, "MLN", formShift).official
   );
   const [formSeasonalWorkersRO, setFormSeasonalWorkersRO] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "MLN", "seasonal")
+    extractGroupWorkerMaps(productionLogs, todayStr, "MLN", formShift).seasonal
+  );
+  const [formHourlyWorkersRO, setFormHourlyWorkersRO] = useState<Record<string, number>>(() =>
+    extractGroupWorkerMaps(productionLogs, todayStr, "MLN", formShift).total
   );
   const [formOfficialWorkersRMA, setFormOfficialWorkersRMA] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "RMA", "official")
+    extractGroupWorkerMaps(productionLogs, todayStr, "RMA", formShift).official
   );
   const [formSeasonalWorkersRMA, setFormSeasonalWorkersRMA] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "RMA", "seasonal")
+    extractGroupWorkerMaps(productionLogs, todayStr, "RMA", formShift).seasonal
+  );
+  const [formHourlyWorkersRMA, setFormHourlyWorkersRMA] = useState<Record<string, number>>(() =>
+    extractGroupWorkerMaps(productionLogs, todayStr, "RMA", formShift).total
   );
   const [formOfficialWorkersBG, setFormOfficialWorkersBG] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "BG", "official")
+    extractGroupWorkerMaps(productionLogs, todayStr, "BG", formShift).official
   );
   const [formSeasonalWorkersBG, setFormSeasonalWorkersBG] = useState<Record<string, number>>(() =>
-    buildWorkerMapFromLogs(todayStr, "BG", "seasonal")
+    extractGroupWorkerMaps(productionLogs, todayStr, "BG", formShift).seasonal
+  );
+  const [formHourlyWorkersBG, setFormHourlyWorkersBG] = useState<Record<string, number>>(() =>
+    extractGroupWorkerMaps(productionLogs, todayStr, "BG", formShift).total
   );
 
   const handleUpdateOfficialWorkerRO = useCallback((slot: string, val: number) => {
@@ -1494,17 +1452,26 @@ export function useAppLogic() {
   const handleUpdateSeasonalWorkerRO = useCallback((slot: string, val: number) => {
     setFormSeasonalWorkersRO((prev) => ({ ...prev, [slot]: val }));
   }, []);
+  const handleUpdateHourlyWorkerRO = useCallback((slot: string, val: number) => {
+    setFormHourlyWorkersRO((prev) => ({ ...prev, [slot]: val }));
+  }, []);
   const handleUpdateOfficialWorkerRMA = useCallback((slot: string, val: number) => {
     setFormOfficialWorkersRMA((prev) => ({ ...prev, [slot]: val }));
   }, []);
   const handleUpdateSeasonalWorkerRMA = useCallback((slot: string, val: number) => {
     setFormSeasonalWorkersRMA((prev) => ({ ...prev, [slot]: val }));
   }, []);
+  const handleUpdateHourlyWorkerRMA = useCallback((slot: string, val: number) => {
+    setFormHourlyWorkersRMA((prev) => ({ ...prev, [slot]: val }));
+  }, []);
   const handleUpdateOfficialWorkerBG = useCallback((slot: string, val: number) => {
     setFormOfficialWorkersBG((prev) => ({ ...prev, [slot]: val }));
   }, []);
   const handleUpdateSeasonalWorkerBG = useCallback((slot: string, val: number) => {
     setFormSeasonalWorkersBG((prev) => ({ ...prev, [slot]: val }));
+  }, []);
+  const handleUpdateHourlyWorkerBG = useCallback((slot: string, val: number) => {
+    setFormHourlyWorkersBG((prev) => ({ ...prev, [slot]: val }));
   }, []);
 
   // Helper: leftover and net balance from day 1 -> day - 1 of current month
@@ -1565,9 +1532,10 @@ export function useAppLogic() {
 
         const extraSlots: string[] = [];
         dayLogs.forEach((l) => {
-          if (l.hourlyActuals) {
-            Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
-          }
+          if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+          if (l.hourlyWorkers) Object.keys(l.hourlyWorkers).forEach((s) => extraSlots.push(s));
+          if (l.hourlyOfficialWorkers) Object.keys(l.hourlyOfficialWorkers).forEach((s) => extraSlots.push(s));
+          if (l.hourlySeasonalWorkers) Object.keys(l.hourlySeasonalWorkers).forEach((s) => extraSlots.push(s));
         });
         if (extraSlots.length > 0) {
           setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
@@ -1596,14 +1564,21 @@ export function useAppLogic() {
         }
       }
 
-      setFormOfficialWorkersRO(buildWorkerMapFromLogs(newDate, "MLN", "official"));
-      setFormSeasonalWorkersRO(buildWorkerMapFromLogs(newDate, "MLN", "seasonal"));
-      setFormOfficialWorkersRMA(buildWorkerMapFromLogs(newDate, "RMA", "official"));
-      setFormSeasonalWorkersRMA(buildWorkerMapFromLogs(newDate, "RMA", "seasonal"));
-      setFormOfficialWorkersBG(buildWorkerMapFromLogs(newDate, "BG", "official"));
-      setFormSeasonalWorkersBG(buildWorkerMapFromLogs(newDate, "BG", "seasonal"));
+      const roMaps = extractGroupWorkerMaps(productionLogs, newDate, "MLN", shift);
+      const rmaMaps = extractGroupWorkerMaps(productionLogs, newDate, "RMA", shift);
+      const bgMaps = extractGroupWorkerMaps(productionLogs, newDate, "BG", shift);
+
+      setFormOfficialWorkersRO(roMaps.official);
+      setFormSeasonalWorkersRO(roMaps.seasonal);
+      setFormHourlyWorkersRO(roMaps.total);
+      setFormOfficialWorkersRMA(rmaMaps.official);
+      setFormSeasonalWorkersRMA(rmaMaps.seasonal);
+      setFormHourlyWorkersRMA(rmaMaps.total);
+      setFormOfficialWorkersBG(bgMaps.official);
+      setFormSeasonalWorkersBG(bgMaps.seasonal);
+      setFormHourlyWorkersBG(bgMaps.total);
     },
-    [formShift, productionLogs, monthlyPlan, products, buildWorkerMapFromLogs]
+    [formShift, productionLogs, monthlyPlan, products]
   );
 
   const handleDateChange = useCallback(
@@ -1779,31 +1754,53 @@ export function useAppLogic() {
   const formAggregates = useMemo(() => {
     const sumMap = (m: Record<string, number>) =>
       formSlots.reduce((acc, s) => acc + (Number(m[s]) || 0), 0);
-    const maxSlot = (m1: Record<string, number>, m2: Record<string, number>) =>
-      formSlots.reduce((mx, s) => Math.max(mx, (Number(m1[s]) || 0) + (Number(m2[s]) || 0)), 0);
+    const sumEffective = (
+      mOff: Record<string, number>,
+      mSea: Record<string, number>,
+      mTot: Record<string, number>
+    ) => formSlots.reduce((acc, s) => acc + getSlotEffectiveWorkers(mOff, mSea, mTot, s), 0);
+    const maxSlot = (
+      mOff: Record<string, number>,
+      mSea: Record<string, number>,
+      mTot: Record<string, number>
+    ) => formSlots.reduce((mx, s) => Math.max(mx, getSlotEffectiveWorkers(mOff, mSea, mTot, s)), 0);
 
     const offHoursRO = sumMap(formOfficialWorkersRO);
     const seaHoursRO = sumMap(formSeasonalWorkersRO);
+    const totalHoursRO = sumEffective(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO);
+
     const offHoursRMA = sumMap(formOfficialWorkersRMA);
     const seaHoursRMA = sumMap(formSeasonalWorkersRMA);
+    const totalHoursRMA = sumEffective(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA);
+
     const offHoursBG = sumMap(formOfficialWorkersBG);
     const seaHoursBG = sumMap(formSeasonalWorkersBG);
+    const totalHoursBG = sumEffective(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG);
 
     const officialMandaysRO = Number((offHoursRO / 8).toFixed(2));
     const seasonalMandaysRO = Number((seaHoursRO / 8).toFixed(2));
-    const totalMandaysRO = Number((officialMandaysRO + seasonalMandaysRO).toFixed(2));
+    const totalMandaysRO =
+      totalHoursRO === offHoursRO + seaHoursRO
+        ? Number((officialMandaysRO + seasonalMandaysRO).toFixed(2))
+        : Number((totalHoursRO / 8).toFixed(2));
 
     const officialMandaysRMA = Number((offHoursRMA / 8).toFixed(2));
     const seasonalMandaysRMA = Number((seaHoursRMA / 8).toFixed(2));
-    const totalMandaysRMA = Number((officialMandaysRMA + seasonalMandaysRMA).toFixed(2));
+    const totalMandaysRMA =
+      totalHoursRMA === offHoursRMA + seaHoursRMA
+        ? Number((officialMandaysRMA + seasonalMandaysRMA).toFixed(2))
+        : Number((totalHoursRMA / 8).toFixed(2));
 
     const officialMandaysBG = Number((offHoursBG / 8).toFixed(2));
     const seasonalMandaysBG = Number((seaHoursBG / 8).toFixed(2));
-    const totalMandaysBG = Number((officialMandaysBG + seasonalMandaysBG).toFixed(2));
+    const totalMandaysBG =
+      totalHoursBG === offHoursBG + seaHoursBG
+        ? Number((officialMandaysBG + seasonalMandaysBG).toFixed(2))
+        : Number((totalHoursBG / 8).toFixed(2));
 
-    const formPersonCountRO = maxSlot(formOfficialWorkersRO, formSeasonalWorkersRO);
-    const formPersonCountRMA = maxSlot(formOfficialWorkersRMA, formSeasonalWorkersRMA);
-    const formPersonCountBG = maxSlot(formOfficialWorkersBG, formSeasonalWorkersBG);
+    const formPersonCountRO = maxSlot(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO);
+    const formPersonCountRMA = maxSlot(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA);
+    const formPersonCountBG = maxSlot(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG);
     const formPersonCount = formPersonCountRO + formPersonCountRMA + formPersonCountBG;
 
     let totalEqQtyRO = 0;
@@ -1864,10 +1861,13 @@ export function useAppLogic() {
     formSlots,
     formOfficialWorkersRO,
     formSeasonalWorkersRO,
+    formHourlyWorkersRO,
     formOfficialWorkersRMA,
     formSeasonalWorkersRMA,
+    formHourlyWorkersRMA,
     formOfficialWorkersBG,
     formSeasonalWorkersBG,
+    formHourlyWorkersBG,
     formModelItems,
     products,
     isProductRMA,
@@ -1940,9 +1940,9 @@ export function useAppLogic() {
         else if (p.group === "BG") eqBG += eq;
         else eqRO += eq;
       });
-      const wRO = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0);
-      const wRMA = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
-      const wBG = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
+      const wRO = getSlotEffectiveWorkers(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO, slot);
+      const wRMA = getSlotEffectiveWorkers(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA, slot);
+      const wBG = getSlotEffectiveWorkers(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG, slot);
       const wAll = wRO + wRMA + wBG;
 
       const calcPct = (eq: number, w: number) =>
@@ -1963,10 +1963,13 @@ export function useAppLogic() {
     isProductRMA,
     formOfficialWorkersRO,
     formSeasonalWorkersRO,
+    formHourlyWorkersRO,
     formOfficialWorkersRMA,
     formSeasonalWorkersRMA,
+    formHourlyWorkersRMA,
     formOfficialWorkersBG,
     formSeasonalWorkersBG,
+    formHourlyWorkersBG,
   ]);
 
   // Commit form model items to local productionLogs & mark DELTA dirty for Supabase (0 network calls on typing!)
@@ -2043,6 +2046,19 @@ export function useAppLogic() {
             ? formSeasonalWorkersRMA
             : formSeasonalWorkersRO
         );
+        const hTotalRaw = compactNumberMap(
+          effectiveGroup === "BG"
+            ? formHourlyWorkersBG
+            : effectiveGroup === "RMA"
+            ? formHourlyWorkersRMA
+            : formHourlyWorkersRO
+        );
+        const hWorkers: Record<string, number> = {};
+        Object.entries(hTotalRaw).forEach(([slotKey, val]) => {
+          if (val > 0 && (hOfficial[slotKey] || 0) + (hSeasonal[slotKey] || 0) === 0) {
+            hWorkers[slotKey] = val;
+          }
+        });
 
         const totalDivEq = groupTotalsEq[effectiveGroup] || 0;
         const divRowCount = Math.max(
@@ -2091,6 +2107,7 @@ export function useAppLogic() {
           laborProductivityPercent: lpPct,
           technicianName: formTechnician,
           hourlyActuals: cleanHourly,
+          hourlyWorkers: hWorkers,
           hourlyOfficialWorkers: hOfficial,
           hourlySeasonalWorkers: hSeasonal,
           dailyPlan: item.dailyPlan,
@@ -2142,6 +2159,9 @@ export function useAppLogic() {
       formSeasonalWorkersBG,
       formSeasonalWorkersRMA,
       formSeasonalWorkersRO,
+      formHourlyWorkersBG,
+      formHourlyWorkersRMA,
+      formHourlyWorkersRO,
       formLineId,
       formDate,
       formShift,
@@ -2421,10 +2441,13 @@ export function useAppLogic() {
 
     setFormOfficialWorkersRO(fill(counts.RO.official));
     setFormSeasonalWorkersRO(fill(counts.RO.seasonal));
+    setFormHourlyWorkersRO({});
     setFormOfficialWorkersRMA(fill(counts.RMA.official));
     setFormSeasonalWorkersRMA(fill(counts.RMA.seasonal));
+    setFormHourlyWorkersRMA({});
     setFormOfficialWorkersBG(fill(counts.BG.official));
     setFormSeasonalWorkersBG(fill(counts.BG.seasonal));
+    setFormHourlyWorkersBG({});
     setFormMessage(`✅ Đã đồng bộ ${seenWorkers.size} nhân sự điểm danh QR vào bảng công ca!`);
     setTimeout(() => setFormMessage(""), 3000);
   }, [attendanceLogs, formDate, workers]);
@@ -2534,9 +2557,16 @@ export function useAppLogic() {
           groupsSeen.add(l.productGroup);
           const off = l.hourlyOfficialWorkers?.[slotName] || 0;
           const sea = l.hourlySeasonalWorkers?.[slotName] || 0;
+          const tot = l.hourlyWorkers?.[slotName] || 0;
+          const hasAnyHourly =
+            Object.keys(canonicalizeHourlyActuals(l.hourlyOfficialWorkers)).length > 0 ||
+            Object.keys(canonicalizeHourlyActuals(l.hourlySeasonalWorkers)).length > 0 ||
+            Object.keys(canonicalizeHourlyActuals(l.hourlyWorkers)).length > 0;
           if (off + sea > 0) {
             workerSum += off + sea;
-          } else if (l.workersCount > 0) {
+          } else if (tot > 0) {
+            workerSum += tot;
+          } else if (!hasAnyHourly && l.workersCount > 0) {
             workerSum += l.workersCount;
           }
         });
@@ -3728,6 +3758,7 @@ export function useAppLogic() {
     const serialLogs = productionLogs.map((l) => ({
       ...l,
       hourlyActuals: JSON.stringify(compactNumberMap(l.hourlyActuals)),
+      hourlyWorkers: JSON.stringify(compactNumberMap(l.hourlyWorkers)),
       hourlyOfficialWorkers: JSON.stringify(compactNumberMap(l.hourlyOfficialWorkers)),
       hourlySeasonalWorkers: JSON.stringify(compactNumberMap(l.hourlySeasonalWorkers)),
     }));
@@ -4027,11 +4058,28 @@ export function useAppLogic() {
             const extraSlots: string[] = [];
             dayLogs.forEach((l) => {
               if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
+              if (l.hourlyWorkers) Object.keys(l.hourlyWorkers).forEach((s) => extraSlots.push(s));
+              if (l.hourlyOfficialWorkers) Object.keys(l.hourlyOfficialWorkers).forEach((s) => extraSlots.push(s));
+              if (l.hourlySeasonalWorkers) Object.keys(l.hourlySeasonalWorkers).forEach((s) => extraSlots.push(s));
             });
             if (extraSlots.length > 0) {
               setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
             }
           }
+
+          const roMaps = extractGroupWorkerMaps(finalLogs, curDate, "MLN", curShift);
+          const rmaMaps = extractGroupWorkerMaps(finalLogs, curDate, "RMA", curShift);
+          const bgMaps = extractGroupWorkerMaps(finalLogs, curDate, "BG", curShift);
+
+          setFormOfficialWorkersRO(roMaps.official);
+          setFormSeasonalWorkersRO(roMaps.seasonal);
+          setFormHourlyWorkersRO(roMaps.total);
+          setFormOfficialWorkersRMA(rmaMaps.official);
+          setFormSeasonalWorkersRMA(rmaMaps.seasonal);
+          setFormHourlyWorkersRMA(rmaMaps.total);
+          setFormOfficialWorkersBG(bgMaps.official);
+          setFormSeasonalWorkersBG(bgMaps.seasonal);
+          setFormHourlyWorkersBG(bgMaps.total);
         }
       } finally {
         setTimeout(() => {
@@ -4362,25 +4410,31 @@ export function useAppLogic() {
     displayTotalEqQty,
     formOfficialWorkersRO,
     formSeasonalWorkersRO,
+    formHourlyWorkersRO,
     formAggregates,
     formOfficialWorkersRMA,
     formSeasonalWorkersRMA,
+    formHourlyWorkersRMA,
     formOfficialWorkersBG,
     formSeasonalWorkersBG,
+    formHourlyWorkersBG,
     handleUpdateOfficialWorkerRO,
     formOfficialCountRO,
     handleUpdateSeasonalWorkerRO,
     formSeasonalCountRO,
+    handleUpdateHourlyWorkerRO,
     formWorkersCountRO,
     handleUpdateOfficialWorkerRMA,
     formOfficialCountRMA,
     handleUpdateSeasonalWorkerRMA,
     formSeasonalCountRMA,
+    handleUpdateHourlyWorkerRMA,
     formWorkersCountRMA,
     handleUpdateOfficialWorkerBG,
     formOfficialCountBG,
     handleUpdateSeasonalWorkerBG,
     formSeasonalCountBG,
+    handleUpdateHourlyWorkerBG,
     formWorkersCountBG,
     formWorkersCount,
     formHourlyChartData,

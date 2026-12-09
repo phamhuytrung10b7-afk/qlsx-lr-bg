@@ -582,6 +582,107 @@ export function resolveLogEquivalentFactor(log: { productId?: string; productNam
   return Number(log.equivalentFactor) || 1.0;
 }
 
+export function getSlotEffectiveWorkers(
+  officialMap?: Record<string, number> | null,
+  seasonalMap?: Record<string, number> | null,
+  hourlyTotalMap?: Record<string, number> | null,
+  slot?: string
+): number {
+  if (!slot) return 0;
+  const off = Number(officialMap?.[slot]) || 0;
+  const sea = Number(seasonalMap?.[slot]) || 0;
+  if (off + sea > 0) return off + sea;
+  return Number(hourlyTotalMap?.[slot]) || 0;
+}
+
+export function extractGroupWorkerMaps(
+  allLogs: Array<{
+    date: string;
+    shift?: string;
+    productGroup: string;
+    officialWorkers?: number;
+    seasonalWorkers?: number;
+    workersCount?: number;
+    hourlyWorkers?: Record<string, number>;
+    hourlyOfficialWorkers?: Record<string, number>;
+    hourlySeasonalWorkers?: Record<string, number>;
+  }>,
+  date: string,
+  group: string,
+  shift?: string
+): {
+  official: Record<string, number>;
+  seasonal: Record<string, number>;
+  total: Record<string, number>;
+} {
+  const dayLogsAllGroups = allLogs.filter(
+    (l) => l.date === date && (!shift || l.shift === shift)
+  );
+  const groupLogs = dayLogsAllGroups.filter((l) => l.productGroup === group);
+  if (groupLogs.length === 0) {
+    return { official: {}, seasonal: {}, total: {} };
+  }
+
+  const official: Record<string, number> = {};
+  const seasonal: Record<string, number> = {};
+  const rawTotal: Record<string, number> = {};
+
+  for (const l of groupLogs) {
+    const cleanOff = canonicalizeHourlyActuals(l.hourlyOfficialWorkers);
+    Object.entries(cleanOff).forEach(([k, v]) => {
+      official[k] = Math.max(official[k] || 0, v);
+    });
+    const cleanSea = canonicalizeHourlyActuals(l.hourlySeasonalWorkers);
+    Object.entries(cleanSea).forEach(([k, v]) => {
+      seasonal[k] = Math.max(seasonal[k] || 0, v);
+    });
+    const cleanTot = canonicalizeHourlyActuals(l.hourlyWorkers);
+    Object.entries(cleanTot).forEach(([k, v]) => {
+      rawTotal[k] = Math.max(rawTotal[k] || 0, v);
+    });
+  }
+
+  // Nếu khung giờ đã có chi tiết Chính thức / Thời vụ thì không ghi đè bằng tổng legacy
+  const total: Record<string, number> = {};
+  Object.entries(rawTotal).forEach(([k, v]) => {
+    if (v > 0 && (official[k] || 0) + (seasonal[k] || 0) === 0) {
+      total[k] = v;
+    }
+  });
+
+  if (
+    Object.keys(official).length > 0 ||
+    Object.keys(seasonal).length > 0 ||
+    Object.keys(total).length > 0
+  ) {
+    return { official, seasonal, total };
+  }
+
+  // Nếu cùng ngày có bộ phận dùng định dạng legacy `hourlyWorkers` (không tách Chính thức / Thời vụ),
+  // giữ nguyên ô chi tiết trống thay vì suy diễn từ cột tổng hợp gây sai số (VD: 140.5 người).
+  const dayHasLegacyHourlyOnly = dayLogsAllGroups.some(
+    (l) =>
+      Object.keys(canonicalizeHourlyActuals(l.hourlyWorkers)).length > 0 &&
+      Object.keys(canonicalizeHourlyActuals(l.hourlyOfficialWorkers)).length === 0 &&
+      Object.keys(canonicalizeHourlyActuals(l.hourlySeasonalWorkers)).length === 0
+  );
+  if (dayHasLegacyHourlyOnly) {
+    return { official: {}, seasonal: {}, total: {} };
+  }
+
+  const offCount = groupLogs.reduce((s, l) => s + (Number(l.officialWorkers) || 0), 0);
+  const seaCount = groupLogs.reduce((s, l) => s + (Number(l.seasonalWorkers) || 0), 0);
+  const daytimeSlots = ["8h-9h", "9h-10h", "10h-11h", "11h-12h", "13h-14h", "14h-15h", "15h-16h", "16h-17h"];
+  if (offCount > 0) {
+    daytimeSlots.forEach((s) => (official[s] = offCount));
+  }
+  if (seaCount > 0) {
+    daytimeSlots.forEach((s) => (seasonal[s] = seaCount));
+  }
+
+  return { official, seasonal, total };
+}
+
 export const DigitalClock = () => {
   const [time, setTime] = useState(new Date().toLocaleTimeString("vi-VN", { hour12: false }));
   useEffect(() => {

@@ -1,4 +1,4 @@
-import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
+import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots, getSlotEffectiveWorkers } from "./appUtils";
 import * as XLSX from "xlsx";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS } from "./data";
 import React, { useMemo, useState } from 'react';
@@ -48,25 +48,31 @@ export const LoggingTab = ({
   displayTotalEqQty,
   formOfficialWorkersRO,
   formSeasonalWorkersRO,
+  formHourlyWorkersRO = {},
   formAggregates,
   formOfficialWorkersRMA,
   formSeasonalWorkersRMA,
+  formHourlyWorkersRMA = {},
   formOfficialWorkersBG,
   formSeasonalWorkersBG,
+  formHourlyWorkersBG = {},
   handleUpdateOfficialWorkerRO,
   formOfficialCountRO,
   handleUpdateSeasonalWorkerRO,
   formSeasonalCountRO,
+  handleUpdateHourlyWorkerRO,
   formWorkersCountRO,
   handleUpdateOfficialWorkerRMA,
   formOfficialCountRMA,
   handleUpdateSeasonalWorkerRMA,
   formSeasonalCountRMA,
+  handleUpdateHourlyWorkerRMA,
   formWorkersCountRMA,
   handleUpdateOfficialWorkerBG,
   formOfficialCountBG,
   handleUpdateSeasonalWorkerBG,
   formSeasonalCountBG,
+  handleUpdateHourlyWorkerBG,
   formWorkersCountBG,
   formWorkersCount,
   formHourlyChartData,
@@ -854,7 +860,7 @@ export const LoggingTab = ({
                                     sumEqRO += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                   }
                                 });
-                                const workersRO = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0);
+                                const workersRO = getSlotEffectiveWorkers(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO, slot);
                                 let prodPct = 0;
                                 if (workersRO > 0) {
                                   prodPct = Number(((sumEqRO / (workersRO * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
@@ -892,7 +898,7 @@ export const LoggingTab = ({
                                     sumEqRMA += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                   }
                                 });
-                                const workersRMA = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
+                                const workersRMA = getSlotEffectiveWorkers(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA, slot);
                                 let prodPct = 0;
                                 if (workersRMA > 0) {
                                   prodPct = Number(((sumEqRMA / (workersRMA * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
@@ -923,7 +929,7 @@ export const LoggingTab = ({
                                     sumEqBG += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                   }
                                 });
-                                const workersBG = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
+                                const workersBG = getSlotEffectiveWorkers(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG, slot);
                                 let prodPct = 0;
                                 if (workersBG > 0) {
                                   prodPct = Number(((sumEqBG / (workersBG * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
@@ -952,7 +958,10 @@ export const LoggingTab = ({
                                   const p = products.find(x => x.id === item.productId) || products[0];
                                   sumEqCombined += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                 });
-                                const workersCombined = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0) + (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0) + (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
+                                const workersCombined =
+                                  getSlotEffectiveWorkers(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO, slot) +
+                                  getSlotEffectiveWorkers(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG, slot) +
+                                  getSlotEffectiveWorkers(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA, slot);
                                 let prodPct = 0;
                                 if (workersCombined > 0) {
                                   prodPct = Number(((sumEqCombined / (workersCombined * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
@@ -1006,7 +1015,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRO || 0}</td>
+                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRO > 0 ? formOfficialCountRO : formWorkersCountRO > 0 && formSeasonalCountRO === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1033,7 +1042,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRO || 0}</td>
+                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRO > 0 ? formSeasonalCountRO : formWorkersCountRO > 0 && formOfficialCountRO === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1042,11 +1051,34 @@ export const LoggingTab = ({
                                   ↳ Tổng công DCRO (Công)
                                 </td>
                                 <td colSpan={5} className="border-r border-slate-800 bg-emerald-950/20"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-800 text-emerald-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
-                                    {(formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0)}
-                                  </td>
-                                ))}
+                                {formSlots.map(slot => {
+                                  const hasBreakdown = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0) > 0;
+                                  const slotTotal = hasBreakdown
+                                    ? (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0)
+                                    : (formHourlyWorkersRO[slot] || 0);
+                                  return (
+                                    <td key={slot} className="p-0 border-r border-slate-800 text-emerald-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
+                                      {hasBreakdown ? (
+                                        <span className="inline-block py-1">{slotTotal}</span>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="0.01"
+                                          value={slotTotal > 0 ? slotTotal : ""}
+                                          placeholder="0"
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            handleUpdateHourlyWorkerRO?.(slot, raw === "" ? 0 : parseFloat(raw) || 0);
+                                          }}
+                                          onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
+                                          onBlur={() => handleCommitWorkerDraft?.()}
+                                          className="w-full h-full min-h-[24px] bg-transparent text-center text-emerald-400 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                        />
+                                      )}
+                                    </td>
+                                  );
+                                })}
                                 <td className="py-1 px-0.5 border-r border-slate-800 text-emerald-400 font-bold text-center min-w-[62px] w-[62px] text-[11px]">
                                   {formWorkersCountRO}
                                 </td>
@@ -1105,7 +1137,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRMA || 0}</td>
+                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRMA > 0 ? formOfficialCountRMA : formWorkersCountRMA > 0 && formSeasonalCountRMA === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1132,7 +1164,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRMA || 0}</td>
+                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRMA > 0 ? formSeasonalCountRMA : formWorkersCountRMA > 0 && formOfficialCountRMA === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1141,11 +1173,34 @@ export const LoggingTab = ({
                                   ↳ Tổng công DCRMA (Công)
                                 </td>
                                 <td colSpan={5} className="border-r border-slate-800 bg-amber-950/20"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-800 text-amber-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
-                                    {(formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0)}
-                                  </td>
-                                ))}
+                                {formSlots.map(slot => {
+                                  const hasBreakdown = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0) > 0;
+                                  const slotTotal = hasBreakdown
+                                    ? (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0)
+                                    : (formHourlyWorkersRMA[slot] || 0);
+                                  return (
+                                    <td key={slot} className="p-0 border-r border-slate-800 text-amber-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
+                                      {hasBreakdown ? (
+                                        <span className="inline-block py-1">{slotTotal}</span>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="0.01"
+                                          value={slotTotal > 0 ? slotTotal : ""}
+                                          placeholder="0"
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            handleUpdateHourlyWorkerRMA?.(slot, raw === "" ? 0 : parseFloat(raw) || 0);
+                                          }}
+                                          onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
+                                          onBlur={() => handleCommitWorkerDraft?.()}
+                                          className="w-full h-full min-h-[24px] bg-transparent text-center text-amber-400 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                        />
+                                      )}
+                                    </td>
+                                  );
+                                })}
                                 <td className="py-1 px-0.5 border-r border-slate-800 text-amber-400 font-bold text-center min-w-[62px] w-[62px] text-[11px]">
                                   {formWorkersCountRMA}
                                 </td>
@@ -1204,7 +1259,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountBG || 0}</td>
+                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountBG > 0 ? formOfficialCountBG : formWorkersCountBG > 0 && formSeasonalCountBG === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1231,7 +1286,7 @@ export const LoggingTab = ({
                                     />
                                   </td>
                                 ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountBG || 0}</td>
+                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountBG > 0 ? formSeasonalCountBG : formWorkersCountBG > 0 && formOfficialCountBG === 0 ? "" : 0}</td>
                                 <td className="w-7 min-w-[28px]"></td>
                               </tr>
 
@@ -1240,11 +1295,34 @@ export const LoggingTab = ({
                                   ↳ Tổng công DCBG (Công)
                                 </td>
                                 <td colSpan={5} className="border-r border-slate-800 bg-sky-950/20"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-800 text-sky-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
-                                    {(formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0)}
-                                  </td>
-                                ))}
+                                {formSlots.map(slot => {
+                                  const hasBreakdown = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0) > 0;
+                                  const slotTotal = hasBreakdown
+                                    ? (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0)
+                                    : (formHourlyWorkersBG[slot] || 0);
+                                  return (
+                                    <td key={slot} className="p-0 border-r border-slate-800 text-sky-400 font-bold min-w-[45px] w-[45px] text-center text-[11px]">
+                                      {hasBreakdown ? (
+                                        <span className="inline-block py-1">{slotTotal}</span>
+                                      ) : (
+                                        <input
+                                          type="number"
+                                          min={0}
+                                          step="0.01"
+                                          value={slotTotal > 0 ? slotTotal : ""}
+                                          placeholder="0"
+                                          onChange={(e) => {
+                                            const raw = e.target.value;
+                                            handleUpdateHourlyWorkerBG?.(slot, raw === "" ? 0 : parseFloat(raw) || 0);
+                                          }}
+                                          onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
+                                          onBlur={() => handleCommitWorkerDraft?.()}
+                                          className="w-full h-full min-h-[24px] bg-transparent text-center text-sky-400 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                                        />
+                                      )}
+                                    </td>
+                                  );
+                                })}
                                 <td className="py-1 px-0.5 border-r border-slate-800 text-sky-400 font-bold text-center min-w-[62px] w-[62px] text-[11px]">
                                   {formWorkersCountBG}
                                 </td>
@@ -1278,7 +1356,10 @@ export const LoggingTab = ({
                               </td>
                               <td colSpan={5} className="border-r border-green-600 bg-[#92D050]"></td>
                               {formSlots.map(slot => {
-                                const totalH = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0) + (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0) + (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
+                                const totalH =
+                                  getSlotEffectiveWorkers(formOfficialWorkersRO, formSeasonalWorkersRO, formHourlyWorkersRO, slot) +
+                                  getSlotEffectiveWorkers(formOfficialWorkersRMA, formSeasonalWorkersRMA, formHourlyWorkersRMA, slot) +
+                                  getSlotEffectiveWorkers(formOfficialWorkersBG, formSeasonalWorkersBG, formHourlyWorkersBG, slot);
                                 return (
                                   <td key={slot} className="py-1.5 px-0.5 border-r border-green-600 min-w-[45px] w-[45px] text-center font-bold">
                                     {totalH}

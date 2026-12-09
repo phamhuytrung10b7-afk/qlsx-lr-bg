@@ -239,25 +239,31 @@ export default function App() {
     displayTotalEqQty,
     formOfficialWorkersRO,
     formSeasonalWorkersRO,
+    formHourlyWorkersRO,
     formAggregates,
     formOfficialWorkersRMA,
     formSeasonalWorkersRMA,
+    formHourlyWorkersRMA,
     formOfficialWorkersBG,
     formSeasonalWorkersBG,
+    formHourlyWorkersBG,
     handleUpdateOfficialWorkerRO,
     formOfficialCountRO,
     handleUpdateSeasonalWorkerRO,
     formSeasonalCountRO,
+    handleUpdateHourlyWorkerRO,
     formWorkersCountRO,
     handleUpdateOfficialWorkerRMA,
     formOfficialCountRMA,
     handleUpdateSeasonalWorkerRMA,
     formSeasonalCountRMA,
+    handleUpdateHourlyWorkerRMA,
     formWorkersCountRMA,
     handleUpdateOfficialWorkerBG,
     formOfficialCountBG,
     handleUpdateSeasonalWorkerBG,
     formSeasonalCountBG,
+    handleUpdateHourlyWorkerBG,
     formWorkersCountBG,
     formWorkersCount,
     formHourlyChartData,
@@ -847,25 +853,31 @@ export default function App() {
       displayTotalEqQty={displayTotalEqQty}
       formOfficialWorkersRO={formOfficialWorkersRO}
       formSeasonalWorkersRO={formSeasonalWorkersRO}
+      formHourlyWorkersRO={formHourlyWorkersRO}
       formAggregates={formAggregates}
       formOfficialWorkersRMA={formOfficialWorkersRMA}
       formSeasonalWorkersRMA={formSeasonalWorkersRMA}
+      formHourlyWorkersRMA={formHourlyWorkersRMA}
       formOfficialWorkersBG={formOfficialWorkersBG}
       formSeasonalWorkersBG={formSeasonalWorkersBG}
+      formHourlyWorkersBG={formHourlyWorkersBG}
       handleUpdateOfficialWorkerRO={handleUpdateOfficialWorkerRO}
       formOfficialCountRO={formOfficialCountRO}
       handleUpdateSeasonalWorkerRO={handleUpdateSeasonalWorkerRO}
       formSeasonalCountRO={formSeasonalCountRO}
+      handleUpdateHourlyWorkerRO={handleUpdateHourlyWorkerRO}
       formWorkersCountRO={formWorkersCountRO}
       handleUpdateOfficialWorkerRMA={handleUpdateOfficialWorkerRMA}
       formOfficialCountRMA={formOfficialCountRMA}
       handleUpdateSeasonalWorkerRMA={handleUpdateSeasonalWorkerRMA}
       formSeasonalCountRMA={formSeasonalCountRMA}
+      handleUpdateHourlyWorkerRMA={handleUpdateHourlyWorkerRMA}
       formWorkersCountRMA={formWorkersCountRMA}
       handleUpdateOfficialWorkerBG={handleUpdateOfficialWorkerBG}
       formOfficialCountBG={formOfficialCountBG}
       handleUpdateSeasonalWorkerBG={handleUpdateSeasonalWorkerBG}
       formSeasonalCountBG={formSeasonalCountBG}
+      handleUpdateHourlyWorkerBG={handleUpdateHourlyWorkerBG}
       formWorkersCountBG={formWorkersCountBG}
       formWorkersCount={formWorkersCount}
       formHourlyChartData={formHourlyChartData}

@@ -14,6 +14,7 @@ import {
   ScannedImeiRecord,
 } from './types';
 import { compactNumberMap, compactMonthlyPlan } from './storage';
+import { canonicalizeHourlyActuals } from './appUtils';
 
 export interface ParsedBackupBundle {
   workers?: Worker[];
@@ -392,7 +393,11 @@ export function parseSystemExcelBackup(
               if (num > 0) hourlyActuals[cleanKey] = num;
             }
           }
+          const cleanHourlyActuals = canonicalizeHourlyActuals(hourlyActuals);
 
+          const parsedHourlyWorkers = tryParseJsonObj(
+            pickField(r, ['hourlyWorkers', 'hourly_workers', 'NhanSuTheoGio', 'TongCongTheoGio'])
+          );
           const parsedHourlyOfficial = tryParseJsonObj(
             pickField(r, ['hourlyOfficialWorkers', 'hourly_official_workers'])
           );
@@ -405,7 +410,7 @@ export function parseSystemExcelBackup(
             ? normalizeGroup(groupVal)
             : matchedProd?.group || 'MLN';
 
-          const actualFromHourly = Object.values(hourlyActuals).reduce((s, n) => s + n, 0);
+          const actualFromHourly = Object.values(cleanHourlyActuals).reduce((s, n) => s + n, 0);
           const actualUnits =
             toNum(
               pickField(r, ['actualUnits', 'actual_units', 'quantity', 'Thực hiện', 'Sản lượng', 'Tổng SL', 'ThucHien']),
@@ -484,12 +489,15 @@ export function parseSystemExcelBackup(
             dailyPlan: rawDailyPlan !== undefined && rawDailyPlan !== '' ? toNum(rawDailyPlan, 0) : undefined,
             delayedWeeklyQty:
               rawDelayed !== undefined && rawDelayed !== '' ? toNum(rawDelayed, 0) : undefined,
-            hourlyActuals,
+            hourlyActuals: cleanHourlyActuals,
+            hourlyWorkers: parsedHourlyWorkers
+              ? canonicalizeHourlyActuals(parsedHourlyWorkers as Record<string, number>)
+              : {},
             hourlyOfficialWorkers: parsedHourlyOfficial
-              ? compactNumberMap(parsedHourlyOfficial as Record<string, number>)
+              ? canonicalizeHourlyActuals(parsedHourlyOfficial as Record<string, number>)
               : {},
             hourlySeasonalWorkers: parsedHourlySeasonal
-              ? compactNumberMap(parsedHourlySeasonal as Record<string, number>)
+              ? canonicalizeHourlyActuals(parsedHourlySeasonal as Record<string, number>)
               : {},
           };
         })
