@@ -1,0 +1,1373 @@
+import { DigitalClock, deduplicateProductDefinitions, isSameProduct } from "./appUtils";
+
+import { SystemDataTab } from './SystemDataTab';
+import { AnalyticsTab } from './AnalyticsTab';
+import { HistoryDataTab } from './HistoryDataTab';
+import { WeeklyReportTab } from './WeeklyReportTab';
+import { ProductsTab } from './ProductsTab';
+import { MonthlyPlanTab } from './MonthlyPlanTab';
+import { LoggingTab } from './LoggingTab';
+import { PersonnelTab } from './PersonnelTab';
+import { ImeiTrackingTab } from './ImeiTrackingTab';
+import { DashboardTab } from './DashboardTab';
+import { useState } from 'react';
+
+
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useEffect, useMemo, useRef } from "react";
+import {
+  LineChart,
+  Line,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+  ResponsiveContainer,
+  ComposedChart,
+  ReferenceLine,
+  LabelList,
+} from "recharts";
+import {
+  TrendingUp,
+  Users,
+  Award,
+  Calendar,
+  Layers,
+  ChevronRight,
+  Database,
+  PlusCircle,
+  Clock,
+  Sparkles,
+  Info,
+  CheckCircle,
+  RotateCcw,
+  Sliders,
+  Flame,
+  Droplet,
+  FileText,
+  FileCheck,
+  Building,
+  ArrowRight,
+  Calculator,
+  FileSpreadsheet,
+  Trash2,
+  Edit,
+  Pencil,
+  X,
+  Upload,
+  Download,
+  Check,
+  AlertCircle,
+  Zap,
+  DollarSign,
+  Activity,
+  Lock,
+  Unlock,
+  History,
+  ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw, Cloud, CloudOff, ArrowUp, ArrowDown, ChevronLeft,
+} from "lucide-react";
+import * as XLSX from "xlsx";
+import { motion, AnimatePresence } from "motion/react";
+import {
+  MonthlyMetric,
+  ProductDefinition,
+  ProductionLine,
+  ProductionLog,
+  ProductGroup,
+  WeeklyAttendance,
+  MonthlyScrapReport,
+  WeeklyScrapReport,
+  WeeklyDclreErrorRate,
+  MonthlyDclreErrorRate,
+  DailyReportRowGas,
+  DailyReportRowAssembly,
+  CombinedDailyReportRow,
+} from "./types";
+import {
+  INDUSTRIAL_STANDARDS,
+  SUNHOUSE_PRODUCTS,
+  SUNHOUSE_LINES,
+  HISTORICAL_2025,
+  HISTORICAL_2026,
+  CURRENT_STATE_SUMMARY,
+  INITIAL_PRODUCTION_LOGS,
+  WEEKLY_ATTENDANCE,
+  MONTHLY_SCRAP_REPORT,
+  WEEKLY_SCRAP_REPORT,
+  WEEKLY_DCLR_ERROR_RATE,
+  MONTHLY_DCLR_ERROR_RATE,
+  INITIAL_GAS_DAILY_REPORTS,
+  INITIAL_ASSEMBLY_DAILY_REPORTS,
+} from "./data";
+
+import { useAppLogic } from './useAppLogic';
+export default function App() {
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const scrollToTop = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+  const scrollToBottom = () => window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+  const scrollTabsBy = (delta: number) => {
+    tabsScrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+  const {
+    syncAttendanceToForm,
+    workers,
+    setWorkers,
+    fetchWorkers,
+    attendanceLogs,
+    setAttendanceLogs,
+    showHeader,
+    isScrolled,
+    setActiveTab,
+    activeTab,
+    setFilterDivision,
+    filterDivision,
+    setSelectedYear,
+    selectedMonth,
+    setSelectedMonth,
+    historyYear,
+    setDashboardSubTab,
+    dashboardSubTab,
+    selectedYear,
+    formDate,
+    totalMonthlyPlanUnits,
+    kpis,
+    isRevenueVisible,
+    setIsRevenueVisible,
+    setIsPasswordInputVisible,
+    isPasswordInputVisible,
+    setPasswordInput,
+    passwordInput,
+    setRevenuePasswordError,
+    revenuePasswordError,
+    displayMetrics,
+    setLaborViewMode,
+    laborViewMode,
+    nsldComparisonData,
+    productionLogs,
+    handleEditLog,
+    handleDeleteLog,
+    handleDeepSync,
+    chartMonthlyScrap,
+    chartWeeklyScrap,
+    displayMonthlyDclrError,
+    chartWeeklyDclrError,
+    scrapQualityMonth,
+    setScrapQualityMonth,
+    displayWeeklyScrap,
+    updateScrapMetric,
+    displayWeeklyDclrError,
+    updateDclrErrorMetric,
+    setChartTimeDimension,
+    chartTimeDimension,
+    monthlyComparisonChartData,
+    yearlyChartData,
+    dailyChartData,
+    weeklyChartData,
+    selectedDeclareDate,
+    setSelectedDeclareDate,
+    filteredDeclareProducts,
+    selectedDeclareProductId,
+    setSelectedDeclareProductId,
+    declareImeiInput,
+    setDeclareImeiInput,
+    handleDeclareImeiSubmit,
+    setImeiSubTab,
+    imeiSubTab,
+    scannedImeis,
+    declaredImeis,
+    filteredScannedImeis,
+    imeiFilterDate,
+    setImeiFilterDate,
+    imeiSearchTerm,
+    setImeiSearchTerm,
+    products,
+    deleteConfirmId,
+    setScannedImeis,
+    setDeleteConfirmId,
+    handleDeleteScannedImei,
+    handleClearAllScannedImeis,
+    filteredDeclaredImeis,
+    declareFilterDate,
+    setDeclareFilterDate,
+    declareSearchTerm,
+    setDeclareSearchTerm,
+    deleteDeclareConfirmImei,
+    setDeclaredImeis,
+    setDeleteDeclareConfirmImei,
+    handleDeleteDeclaredImei,
+    handleClearAllDeclaredImeis,
+    comparisonRecords,
+    setCompareStatusFilter,
+    compareStatusFilter,
+    filteredComparisonRecords,
+    formMessage,
+    handleAddLog,
+    handleDateChange,
+    formShift,
+    handleShiftChange,
+    formLineId,
+    setFormLineId,
+    formTechnician,
+    setFormTechnician,
+    newSlotInput,
+    setNewSlotInput,
+    handleAddSlot,
+    scanInput,
+    setScanInput,
+    handleScanSubmit,
+    formSlots,
+    setFormSlots,
+    handleDeleteSlot,
+    formModelItems,
+    handleUpdateItem,
+    handleUpdateItemHourly,
+    getPrevDayLeftover,
+    getPrevDayNetBalance,
+    handleRemoveItem,
+    handleAddNewItem,
+    handleSyncModelsFromMonthlyPlan,
+    displayTotalActualQty,
+    displayTotalPlanQty,
+    displayTotalRemainingQty,
+    displayTotalEqQty,
+    formOfficialWorkersRO,
+    formSeasonalWorkersRO,
+    formAggregates,
+    formOfficialWorkersRMA,
+    formSeasonalWorkersRMA,
+    formOfficialWorkersBG,
+    formSeasonalWorkersBG,
+    handleUpdateOfficialWorkerRO,
+    formOfficialCountRO,
+    handleUpdateSeasonalWorkerRO,
+    formSeasonalCountRO,
+    formWorkersCountRO,
+    handleUpdateOfficialWorkerRMA,
+    formOfficialCountRMA,
+    handleUpdateSeasonalWorkerRMA,
+    formSeasonalCountRMA,
+    formWorkersCountRMA,
+    handleUpdateOfficialWorkerBG,
+    formOfficialCountBG,
+    handleUpdateSeasonalWorkerBG,
+    formSeasonalCountBG,
+    formWorkersCountBG,
+    formWorkersCount,
+    formHourlyChartData,
+    dailySummaries,
+    setLoggingSubTab,
+    loggingSubTab,
+    recordsFilterDate,
+    setRecordsFilterDate,
+    logsDates,
+    displayProductionLogs,
+    hourlyChartData,
+    displayDailySummaries,
+    setFormDate,
+    setFormModelItems,
+    setFormMessage,
+    setSelectedProductToAdd,
+    setIsAddPlanModalOpen,
+    handleExportMonthlyPlan,
+    handleMonthlyPlanUpload,
+    monthlyPlan,
+    currentYearMonth,
+    handleClearMonthlyPlanRow,
+    setMonthlyPlan,
+    setExecutionFilterType,
+    executionFilterType,
+    executionFilterDay,
+    setExecutionFilterDay,
+    executionFilterWeek,
+    setExecutionFilterWeek,
+    monthlyPlanExecution,
+    setEditingProductId,
+    setProdFormName,
+    setProdFormCode,
+    setProdFormGroup,
+    setProdFormFactor,
+    setProdFormPrice,
+    setProdFormDescription,
+    setProdFormMessage,
+    handleExportProducts,
+    handleExcelUpload,
+    excelImportError,
+    excelImportSuccess,
+    parsedExcelProducts,
+    handleCancelExcelImport,
+    handleConfirmExcelImport,
+    editingProductId,
+    handleEditProductClick,
+    handleDeleteProduct,
+    prodFormMessage,
+    handleSaveProduct,
+    prodFormGroup,
+    prodFormCode,
+    prodFormName,
+    prodFormFactor,
+    prodFormPrice,
+    prodFormDescription,
+    handleCancelProductEdit,
+    setSelectedReportWeek,
+    selectedReportWeek,
+    handleExportWeeklyExcel,
+    weeklyReportData,
+    setHistoryYear,
+    metrics2025,
+    processedMetrics2026,
+    updateHistoryMetric,
+    resetManualHistoryMetric,
+    setFocusedField,
+    simulatedHistoryMetrics,
+    yearlyCumulativeCompareData,
+    selectedTargetMonth,
+    setSelectedTargetMonth,
+    monthlyTargets,
+    updateMonthlyTarget,
+    setMonthlyTargets,
+    handleTriggerAiAnalysis,
+    isAiLoading,
+    aiError,
+    aiAnalysis,
+    handleExportFullBackup,
+    handleExportJsonBackup,
+    handleImportFullBackup,
+    restoreMode,
+    setRestoreMode,
+    deletePlanModal,
+    setDeletePlanModal,
+    isAddPlanModalOpen,
+    selectedProductToAdd,
+    pendingPastDate,
+    setPendingPastDate,
+    isInitialLoading,
+    syncStatus,
+    syncMessage,
+    dirtySections,
+    dirtyCount,
+    lastSyncAt,
+    refreshFromCloud,
+    syncTwoWay,
+    pushDirtyToSupabase,
+    isSupabaseConfigured,
+    syncHistoryFromLogs,
+    syncEntireSystem,
+    pushAllDataToSupabase,
+    storageInfo,
+    handleOptimizeStorage,
+    toastError,
+    setToastError,
+    toastSuccess,
+    setToastSuccess,
+    handleCommitItemHourly,
+    handleCommitItemDailyPlan,
+    handleCommitWorkerDraft,
+    handleDeduplicateLogs
+  } = useAppLogic();
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-rose-500/10 selection:text-rose-900 light-theme">
+      {/* STICKY HEADER & NAVIGATION CONTAINER (Cố định 100%, không tự nhảy/ẩn khi cuộn) */}
+      <div className={`sticky top-0 z-50 w-full bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-sm transition-shadow ${isScrolled ? "shadow-md" : ""}`}>
+        {/* HEADER BAR */}
+        <header className="border-b border-slate-100">
+          <div className="relative w-full max-w-[1800px] mx-auto px-4 py-2.5 flex flex-wrap md:flex-nowrap items-center justify-between gap-3">
+            {/* Left: Date info & System Status */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="bg-slate-50 border border-slate-200 rounded-lg px-3 py-1.5 text-slate-800 font-mono flex items-center gap-2 text-xs">
+                <Calendar className="w-4 h-4 text-rose-600" />
+                <span className="font-bold whitespace-nowrap">{(() => {
+                  const d = new Date();
+                  const day = String(d.getDate()).padStart(2, '0');
+                  const month = String(d.getMonth() + 1).padStart(2, '0');
+                  const year = d.getFullYear();
+                  return `${day}/${month}/${year}`;
+                })()}</span>
+                <span className="w-1 h-1 rounded-full bg-slate-300 mx-0.5"></span>
+                <DigitalClock />
+              </div>
+              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" title="Hệ thống đang hoạt động"></div>
+            </div>
+
+            {/* Center: Title */}
+            <div className="text-center flex flex-col items-center justify-center flex-1 min-w-[260px] px-2">
+              <h1 className="text-base md:text-xl lg:text-2xl font-black tracking-wide text-slate-900 uppercase leading-tight">
+                BÁO CÁO SẢN XUẤT PHÂN XƯỞNG LẮP RÁP NMBD
+              </h1>
+              <p className="text-[11px] text-rose-600 font-bold mt-0.5 tracking-widest uppercase">
+                Hệ thống Quản lý Hiệu suất & Kế hoạch Sản xuất MES
+              </p>
+            </div>
+
+            {/* Right: Supabase Manual Sync Control (Zero Realtime) */}
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isSupabaseConfigured) {
+                    syncTwoWay();
+                  } else {
+                    setActiveTab("system-data");
+                    setToastSuccess("Chưa phát hiện khóa Supabase (VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY). Xem hướng dẫn cài đặt ở tab Dữ Liệu Hệ Thống.");
+                  }
+                }}
+                disabled={syncStatus === 'syncing'}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg border text-xs font-mono transition-all select-none shadow-xs cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 ${
+                  syncStatus === 'syncing'
+                    ? 'bg-sky-50 border-sky-400 text-sky-800'
+                    : syncStatus === 'error'
+                    ? 'bg-rose-50 border-rose-400 text-rose-800 hover:bg-rose-100'
+                    : !isSupabaseConfigured || syncStatus === 'pending' || dirtyCount > 0
+                    ? 'bg-amber-50 border-amber-400 text-amber-900 hover:bg-amber-100'
+                    : 'bg-emerald-50 border-emerald-400 text-emerald-800 hover:bg-emerald-100'
+                }`}
+                title={syncMessage}
+              >
+                {syncStatus === 'syncing' ? (
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-600 animate-spin shrink-0" />
+                ) : syncStatus === 'error' ? (
+                  <CloudOff className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                ) : (
+                  <Cloud className={`w-3.5 h-3.5 shrink-0 ${!isSupabaseConfigured || dirtyCount > 0 ? 'text-amber-600' : 'text-emerald-600'}`} />
+                )}
+                <span className="font-bold text-xs whitespace-nowrap">
+                  {syncStatus === 'syncing'
+                    ? 'Đang đồng bộ...'
+                    : syncStatus === 'error'
+                    ? 'Lỗi Cloud (Thử lại)'
+                    : !isSupabaseConfigured
+                    ? 'Đồng bộ Cloud (Chưa kết nối)'
+                    : dirtyCount > 0
+                    ? `Đồng bộ Cloud (${dirtyCount})`
+                    : 'Đồng bộ Cloud'}
+                </span>
+                {syncStatus !== 'syncing' && (
+                  <RefreshCw className="w-3 h-3 opacity-80 shrink-0" />
+                )}
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {/* Global Cloud Sync Notification / Loading Banner */}
+        {isInitialLoading && (
+          <div className="bg-sky-700 text-white text-xs font-medium py-1 px-4 text-center flex items-center justify-center gap-2 border-t border-sky-600">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            <span>Đang đồng bộ dữ liệu từ Supabase Database...</span>
+          </div>
+        )}
+
+        {/* ROW 2: SUB-NAVIGATOR (THANH TAB CỐ ĐỊNH 1 HÀNG, KHÔNG XUỐNG DÒNG) */}
+        <div className="bg-white border-b border-slate-200">
+          <div className="w-full max-w-[1800px] mx-auto px-3 flex items-center gap-1.5 py-1.5">
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(-240)}
+              className="xl:hidden shrink-0 p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+              title="Cuộn tab sang trái"
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+
+            <div
+              ref={tabsScrollRef}
+              className="flex-1 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap"
+              style={{ scrollbarWidth: 'none' }}
+            >
+              <button
+                id="tab-dashboard"
+                onClick={() => setActiveTab("dashboard")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "dashboard"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Database className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Bảng Điều Hành</span>
+              </button>
+
+              <button
+                id="tab-logging"
+                onClick={() => setActiveTab("logging")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "logging"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Ghi Nhật Ký Ca</span>
+              </button>
+
+              <button
+                id="tab-imei-tracking"
+                onClick={() => setActiveTab("imei-tracking")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "imei-tracking"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Barcode className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Theo Dõi IMEI</span>
+              </button>
+
+              <button
+                id="tab-products"
+                onClick={() => setActiveTab("products")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "products"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Sliders className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Cấu Hình SP</span>
+              </button>
+
+              <button
+                id="tab-monthly-plan"
+                onClick={() => setActiveTab("monthly-plan")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "monthly-plan"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Calendar className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">KHSX Tháng</span>
+              </button>
+
+              <button
+                id="tab-weekly-report"
+                onClick={() => setActiveTab("weekly-report")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "weekly-report"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Báo Cáo Tuần</span>
+              </button>
+
+              <button
+                id="tab-personnel"
+                onClick={() => setActiveTab("personnel")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "personnel"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Users className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Nhân Sự & QR</span>
+              </button>
+
+              <button
+                id="tab-history"
+                onClick={() => setActiveTab("history-data")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "history-data"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <History className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Mục Tiêu 2026</span>
+              </button>
+
+              <button
+                id="tab-analytics"
+                onClick={() => setActiveTab("analytics")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "analytics"
+                    ? "bg-rose-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <Sparkles className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Phân Tích AI</span>
+              </button>
+
+              <button
+                id="tab-system"
+                onClick={() => setActiveTab("system-data")}
+                className={`shrink-0 whitespace-nowrap px-3.5 py-2 rounded-lg text-xs font-bold transition-colors flex items-center gap-2 cursor-pointer ${
+                  activeTab === "system-data"
+                    ? "bg-amber-600 text-white shadow-sm"
+                    : "text-slate-700 hover:text-slate-950 hover:bg-slate-100"
+                }`}
+              >
+                <RefreshCw className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Dữ Liệu Hệ Thống</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => scrollTabsBy(240)}
+              className="xl:hidden shrink-0 p-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-600 cursor-pointer"
+              title="Cuộn tab sang phải"
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* ROW 3: INTERACTIVE FILTERS (Tách riêng để không làm chật thanh tab) */}
+        <div className="bg-slate-50/90">
+          <div className="w-full max-w-[1800px] mx-auto px-4 py-1.5 flex flex-wrap items-center justify-between gap-2">
+            {/* Division Selection (DCRO / DCBG) */}
+            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 shadow-2xs">
+              <span className="text-xs text-slate-500 font-bold uppercase pl-2 pr-1 hidden sm:inline">Bộ phận:</span>
+              <button
+                id="filter-all"
+                onClick={() => setFilterDivision("ALL")}
+                className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  filterDivision === "ALL" ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                Tất cả
+              </button>
+              <button
+                id="filter-mln"
+                onClick={() => setFilterDivision("MLN")}
+                className={`px-2.5 py-1 rounded text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  filterDivision === "MLN" ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <Droplet className={`w-3.5 h-3.5 ${filterDivision === "MLN" ? "text-white" : "text-cyan-600"}`} /> DCRO
+              </button>
+              <button
+                id="filter-rma"
+                onClick={() => setFilterDivision("RMA")}
+                className={`px-2.5 py-1 rounded text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  filterDivision === "RMA" ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <History className={`w-3.5 h-3.5 ${filterDivision === "RMA" ? "text-white" : "text-amber-600"}`} /> DCRMA
+              </button>
+              <button
+                id="filter-bg"
+                onClick={() => setFilterDivision("BG")}
+                className={`px-2.5 py-1 rounded text-xs font-bold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                  filterDivision === "BG" ? "bg-rose-600 text-white" : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                <Flame className={`w-3.5 h-3.5 ${filterDivision === "BG" ? "text-white" : "text-orange-600"}`} /> DCBG
+              </button>
+            </div>
+
+            {/* Year & Month Selection */}
+            <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 shadow-2xs">
+                <span className="text-xs text-slate-500 font-bold uppercase pl-2 pr-1 hidden sm:inline">Năm:</span>
+                <button
+                  id="year-2025"
+                  onClick={() => setSelectedYear(2025)}
+                  className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                    selectedYear === 2025 ? "bg-slate-800 text-white" : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  2025
+                </button>
+                <button
+                  id="year-2026"
+                  onClick={() => setSelectedYear(2026)}
+                  className={`px-2.5 py-1 rounded text-xs font-bold transition cursor-pointer ${
+                    selectedYear === 2026 ? "bg-slate-800 text-white" : "text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  2026
+                </button>
+              </div>
+              <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 shadow-2xs">
+                <span className="text-xs text-slate-500 font-bold uppercase pl-2 hidden sm:inline">Tháng:</span>
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                  className="bg-transparent text-slate-800 text-xs font-bold px-2 py-1 outline-none cursor-pointer"
+                >
+                  {Array.from({ length: 12 }).map((_, i) => (
+                    <option key={i+1} value={i+1} className="bg-white text-slate-900">Tháng {i+1}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* MAIN CONTENT SPACE */}
+      <main className="w-full max-w-[1800px] mx-auto px-4 py-6">
+
+        {/* ACTIVE TAB: DASHBOARD */}
+          {activeTab === "dashboard" && (
+    <DashboardTab
+      setDashboardSubTab={setDashboardSubTab}
+      dashboardSubTab={dashboardSubTab}
+      filterDivision={filterDivision}
+      selectedYear={selectedYear}
+      selectedMonth={selectedMonth}
+      formDate={formDate}
+      totalMonthlyPlanUnits={totalMonthlyPlanUnits}
+      kpis={kpis}
+      isRevenueVisible={isRevenueVisible}
+      setIsRevenueVisible={setIsRevenueVisible}
+      setIsPasswordInputVisible={setIsPasswordInputVisible}
+      isPasswordInputVisible={isPasswordInputVisible}
+      setPasswordInput={setPasswordInput}
+      passwordInput={passwordInput}
+      setRevenuePasswordError={setRevenuePasswordError}
+      revenuePasswordError={revenuePasswordError}
+      displayMetrics={displayMetrics}
+      setLaborViewMode={setLaborViewMode}
+      laborViewMode={laborViewMode}
+      nsldComparisonData={nsldComparisonData}
+      setActiveTab={setActiveTab}
+      productionLogs={productionLogs}
+      handleEditLog={handleEditLog}
+      handleDeleteLog={handleDeleteLog}
+      chartMonthlyScrap={chartMonthlyScrap}
+      chartWeeklyScrap={chartWeeklyScrap}
+      displayMonthlyDclrError={displayMonthlyDclrError}
+      chartWeeklyDclrError={chartWeeklyDclrError}
+      scrapQualityMonth={scrapQualityMonth}
+      setScrapQualityMonth={setScrapQualityMonth}
+      displayWeeklyScrap={displayWeeklyScrap}
+      updateScrapMetric={updateScrapMetric}
+      displayWeeklyDclrError={displayWeeklyDclrError}
+      updateDclrErrorMetric={updateDclrErrorMetric}
+      setChartTimeDimension={setChartTimeDimension}
+      chartTimeDimension={chartTimeDimension}
+      monthlyComparisonChartData={monthlyComparisonChartData}
+      yearlyChartData={yearlyChartData}
+      dailyChartData={dailyChartData}
+      weeklyChartData={weeklyChartData}
+    />
+  )}
+
+
+          {/* ACTIVE TAB: LOGGING INPUT FORM */}
+          
+        {activeTab === "imei-tracking" && (
+    <ImeiTrackingTab
+      selectedDeclareDate={selectedDeclareDate}
+      setSelectedDeclareDate={setSelectedDeclareDate}
+      filteredDeclareProducts={filteredDeclareProducts}
+      selectedDeclareProductId={selectedDeclareProductId}
+      setSelectedDeclareProductId={setSelectedDeclareProductId}
+      declareImeiInput={declareImeiInput}
+      setDeclareImeiInput={setDeclareImeiInput}
+      handleDeclareImeiSubmit={handleDeclareImeiSubmit}
+      setImeiSubTab={setImeiSubTab}
+      imeiSubTab={imeiSubTab}
+      scannedImeis={scannedImeis}
+      declaredImeis={declaredImeis}
+      filteredScannedImeis={filteredScannedImeis}
+      imeiFilterDate={imeiFilterDate}
+      setImeiFilterDate={setImeiFilterDate}
+      imeiSearchTerm={imeiSearchTerm}
+      setImeiSearchTerm={setImeiSearchTerm}
+      products={products}
+      deleteConfirmId={deleteConfirmId}
+      setScannedImeis={setScannedImeis}
+      setDeleteConfirmId={setDeleteConfirmId}
+      handleDeleteScannedImei={handleDeleteScannedImei}
+      handleClearAllScannedImeis={handleClearAllScannedImeis}
+      filteredDeclaredImeis={filteredDeclaredImeis}
+      declareFilterDate={declareFilterDate}
+      setDeclareFilterDate={setDeclareFilterDate}
+      declareSearchTerm={declareSearchTerm}
+      setDeclareSearchTerm={setDeclareSearchTerm}
+      deleteDeclareConfirmImei={deleteDeclareConfirmImei}
+      setDeclaredImeis={setDeclaredImeis}
+      setDeleteDeclareConfirmImei={setDeleteDeclareConfirmImei}
+      handleDeleteDeclaredImei={handleDeleteDeclaredImei}
+      handleClearAllDeclaredImeis={handleClearAllDeclaredImeis}
+      comparisonRecords={comparisonRecords}
+      setCompareStatusFilter={setCompareStatusFilter}
+      compareStatusFilter={compareStatusFilter}
+      filteredComparisonRecords={filteredComparisonRecords}
+    />
+  )}
+
+{activeTab === "logging" && (
+    <LoggingTab
+      syncAttendanceToForm={syncAttendanceToForm}
+      formMessage={formMessage}
+      handleAddLog={handleAddLog}
+      formDate={formDate}
+      handleDateChange={handleDateChange}
+      formShift={formShift}
+      handleShiftChange={handleShiftChange}
+      formLineId={formLineId}
+      setFormLineId={setFormLineId}
+      formTechnician={formTechnician}
+      setFormTechnician={setFormTechnician}
+      newSlotInput={newSlotInput}
+      setNewSlotInput={setNewSlotInput}
+      handleAddSlot={handleAddSlot}
+      scanInput={scanInput}
+      setScanInput={setScanInput}
+      handleScanSubmit={handleScanSubmit}
+      formSlots={formSlots}
+      setFormSlots={setFormSlots}
+      handleDeleteSlot={handleDeleteSlot}
+      formModelItems={formModelItems}
+      filterDivision={filterDivision}
+      products={products}
+      handleUpdateItem={handleUpdateItem}
+      handleUpdateItemHourly={handleUpdateItemHourly}
+      getPrevDayLeftover={getPrevDayLeftover}
+      getPrevDayNetBalance={getPrevDayNetBalance}
+      handleRemoveItem={handleRemoveItem}
+      handleAddNewItem={handleAddNewItem}
+      handleSyncModelsFromMonthlyPlan={handleSyncModelsFromMonthlyPlan}
+      monthlyPlan={monthlyPlan}
+      displayTotalActualQty={displayTotalActualQty}
+      displayTotalPlanQty={displayTotalPlanQty}
+      displayTotalRemainingQty={displayTotalRemainingQty}
+      displayTotalEqQty={displayTotalEqQty}
+      formOfficialWorkersRO={formOfficialWorkersRO}
+      formSeasonalWorkersRO={formSeasonalWorkersRO}
+      formAggregates={formAggregates}
+      formOfficialWorkersRMA={formOfficialWorkersRMA}
+      formSeasonalWorkersRMA={formSeasonalWorkersRMA}
+      formOfficialWorkersBG={formOfficialWorkersBG}
+      formSeasonalWorkersBG={formSeasonalWorkersBG}
+      handleUpdateOfficialWorkerRO={handleUpdateOfficialWorkerRO}
+      formOfficialCountRO={formOfficialCountRO}
+      handleUpdateSeasonalWorkerRO={handleUpdateSeasonalWorkerRO}
+      formSeasonalCountRO={formSeasonalCountRO}
+      formWorkersCountRO={formWorkersCountRO}
+      handleUpdateOfficialWorkerRMA={handleUpdateOfficialWorkerRMA}
+      formOfficialCountRMA={formOfficialCountRMA}
+      handleUpdateSeasonalWorkerRMA={handleUpdateSeasonalWorkerRMA}
+      formSeasonalCountRMA={formSeasonalCountRMA}
+      formWorkersCountRMA={formWorkersCountRMA}
+      handleUpdateOfficialWorkerBG={handleUpdateOfficialWorkerBG}
+      formOfficialCountBG={formOfficialCountBG}
+      handleUpdateSeasonalWorkerBG={handleUpdateSeasonalWorkerBG}
+      formSeasonalCountBG={formSeasonalCountBG}
+      formWorkersCountBG={formWorkersCountBG}
+      formWorkersCount={formWorkersCount}
+      formHourlyChartData={formHourlyChartData}
+      kpis={kpis}
+      productionLogs={productionLogs}
+      dailySummaries={dailySummaries}
+      setLoggingSubTab={setLoggingSubTab}
+      loggingSubTab={loggingSubTab}
+      recordsFilterDate={recordsFilterDate}
+      setRecordsFilterDate={setRecordsFilterDate}
+      logsDates={logsDates}
+      setFilterDivision={setFilterDivision}
+      displayProductionLogs={displayProductionLogs}
+      handleEditLog={handleEditLog}
+      handleDeleteLog={handleDeleteLog}
+      hourlyChartData={hourlyChartData}
+      displayDailySummaries={displayDailySummaries}
+      setFormDate={setFormDate}
+      setFormModelItems={setFormModelItems}
+      setFormMessage={setFormMessage}
+      toastError={toastError}
+      setToastError={setToastError}
+      toastSuccess={toastSuccess}
+      setToastSuccess={setToastSuccess}
+      handleCommitItemHourly={handleCommitItemHourly}
+      handleCommitItemDailyPlan={handleCommitItemDailyPlan}
+      handleCommitWorkerDraft={handleCommitWorkerDraft}
+      handleDeduplicateLogs={handleDeduplicateLogs}
+    />
+  )}
+
+
+          {/* ACTIVE TAB: MONTHLY PLAN */}
+          {activeTab === "monthly-plan" && (
+    <MonthlyPlanTab
+      setSelectedProductToAdd={setSelectedProductToAdd}
+      setIsAddPlanModalOpen={setIsAddPlanModalOpen}
+      handleExportMonthlyPlan={handleExportMonthlyPlan}
+      handleMonthlyPlanUpload={handleMonthlyPlanUpload}
+      products={products}
+      monthlyPlan={monthlyPlan}
+      currentYearMonth={currentYearMonth}
+      filterDivision={filterDivision}
+      handleClearMonthlyPlanRow={handleClearMonthlyPlanRow}
+      setMonthlyPlan={setMonthlyPlan}
+      formDate={formDate}
+      setExecutionFilterType={setExecutionFilterType}
+      executionFilterType={executionFilterType}
+      executionFilterDay={executionFilterDay}
+      setExecutionFilterDay={setExecutionFilterDay}
+      executionFilterWeek={executionFilterWeek}
+      setExecutionFilterWeek={setExecutionFilterWeek}
+      monthlyPlanExecution={monthlyPlanExecution}
+    />
+  )}
+
+          {/* ACTIVE TAB: PRODUCT CONFIGURATION */}
+          {activeTab === "products" && (
+    <ProductsTab
+      setEditingProductId={setEditingProductId}
+      setProdFormName={setProdFormName}
+      setProdFormCode={setProdFormCode}
+      setProdFormGroup={setProdFormGroup}
+      setProdFormFactor={setProdFormFactor}
+      setProdFormPrice={setProdFormPrice}
+      setProdFormDescription={setProdFormDescription}
+      setProdFormMessage={setProdFormMessage}
+      handleExportProducts={handleExportProducts}
+      handleExcelUpload={handleExcelUpload}
+      excelImportError={excelImportError}
+      excelImportSuccess={excelImportSuccess}
+      parsedExcelProducts={parsedExcelProducts}
+      handleCancelExcelImport={handleCancelExcelImport}
+      handleConfirmExcelImport={handleConfirmExcelImport}
+      products={products}
+      editingProductId={editingProductId}
+      handleEditProductClick={handleEditProductClick}
+      handleDeleteProduct={handleDeleteProduct}
+      prodFormMessage={prodFormMessage}
+      handleSaveProduct={handleSaveProduct}
+      prodFormGroup={prodFormGroup}
+      prodFormCode={prodFormCode}
+      prodFormName={prodFormName}
+      prodFormFactor={prodFormFactor}
+      prodFormPrice={prodFormPrice}
+      prodFormDescription={prodFormDescription}
+      handleCancelProductEdit={handleCancelProductEdit}
+    />
+  )}
+
+
+          {/* ACTIVE TAB: HISTORY DATA */}
+          {activeTab === "weekly-report" && (
+    <WeeklyReportTab
+      setSelectedReportWeek={setSelectedReportWeek}
+      selectedReportWeek={selectedReportWeek}
+      selectedYear={selectedYear}
+      handleExportWeeklyExcel={handleExportWeeklyExcel}
+      weeklyReportData={weeklyReportData}
+      filterDivision={filterDivision}
+    />
+  )}
+
+          {activeTab === "history-data" && (
+            <HistoryDataTab
+              setHistoryYear={setHistoryYear}
+              historyYear={historyYear}
+              metrics2025={metrics2025}
+              processedMetrics2026={processedMetrics2026}
+              updateHistoryMetric={updateHistoryMetric}
+              resetManualHistoryMetric={resetManualHistoryMetric}
+              setFocusedField={setFocusedField}
+              simulatedHistoryMetrics={simulatedHistoryMetrics}
+              selectedYear={selectedYear}
+              yearlyCumulativeCompareData={yearlyCumulativeCompareData}
+              selectedTargetMonth={selectedTargetMonth}
+              setSelectedTargetMonth={setSelectedTargetMonth}
+              monthlyTargets={monthlyTargets}
+              updateMonthlyTarget={updateMonthlyTarget}
+              setMonthlyTargets={setMonthlyTargets}
+              productionLogs={productionLogs}
+              syncHistoryFromLogs={syncHistoryFromLogs}
+            />
+          )}
+
+          {activeTab === "personnel" && (
+            <PersonnelTab 
+              workers={workers}
+              setWorkers={setWorkers}
+              fetchWorkers={fetchWorkers}
+              attendanceLogs={attendanceLogs}
+              setAttendanceLogs={setAttendanceLogs}
+              syncTwoWay={syncTwoWay}
+              isSupabaseConfigured={isSupabaseConfigured}
+              dirtyCount={dirtyCount}
+            />
+          )}
+
+          {/* ACTIVE TAB: AI ADVISOR */}
+          {activeTab === "analytics" && (
+    <AnalyticsTab
+      handleTriggerAiAnalysis={handleTriggerAiAnalysis}
+      isAiLoading={isAiLoading}
+      aiError={aiError}
+      aiAnalysis={aiAnalysis}
+    />
+  )}
+
+          {activeTab === "system-data" && (
+            <SystemDataTab
+              handleExportFullBackup={handleExportFullBackup}
+              handleExportJsonBackup={handleExportJsonBackup}
+              handleImportFullBackup={handleImportFullBackup}
+              restoreMode={restoreMode}
+              setRestoreMode={setRestoreMode}
+              syncEntireSystem={syncTwoWay}
+              pushDirtyToSupabase={pushDirtyToSupabase}
+              pushAllDataToSupabase={pushAllDataToSupabase}
+              syncStatus={syncStatus}
+              syncMessage={syncMessage}
+              dirtySections={dirtySections}
+              dirtyCount={dirtyCount}
+              lastSyncAt={lastSyncAt}
+              isSupabaseConfigured={isSupabaseConfigured}
+              refreshFromCloud={() => refreshFromCloud(false)}
+              productionLogs={productionLogs}
+              products={products}
+              workers={workers}
+              attendanceLogs={attendanceLogs}
+              declaredImeis={declaredImeis}
+              scannedImeis={scannedImeis}
+              storageInfo={storageInfo}
+              handleOptimizeStorage={handleOptimizeStorage}
+            />
+          )}
+
+      </main>
+
+      {/* MODAL LỰA CHỌN XÓA KHSX THÁNG (2 PHƯƠNG ÁN) */}
+      <AnimatePresence>
+        {deletePlanModal && deletePlanModal.isOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm" id="delete-plan-modal-container">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl"
+              id="delete-plan-modal"
+            >
+              <div className="p-5 border-b border-slate-800 flex justify-between items-center">
+                <h3 className="font-bold text-slate-100 flex items-center gap-2 text-sm uppercase tracking-wider font-sans">
+                  <Trash2 className="w-4 h-4 text-rose-500" />
+                  Xử lý Kế hoạch sản xuất tháng
+                </h3>
+                <button
+                  onClick={() => setDeletePlanModal(null)}
+                  className="p-1 hover:bg-slate-800 text-slate-400 hover:text-white rounded transition"
+                  id="btn-close-delete-modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  Lựa chọn phương án xử lý cho mã hàng <strong className="text-rose-400 font-mono bg-slate-950 px-1.5 py-0.5 rounded border border-slate-800">{deletePlanModal.code}</strong>:
+                </p>
+
+                <div className="space-y-3 pt-1">
+                  {/* Option 1: Xóa luôn KHSX tháng (loại bỏ khỏi bảng) */}
+                  <button
+                    onClick={() => {
+                      const { prodId, code } = deletePlanModal;
+                      setMonthlyPlan((prev) => {
+                        const next = { ...prev };
+                        if (next[currentYearMonth]) {
+                          next[currentYearMonth] = { ...next[currentYearMonth] };
+                          delete next[currentYearMonth][prodId];
+                        }
+                        return next;
+                      });
+                      setFormMessage(`❌ Đã loại bỏ mã hàng ${code} khỏi bảng Kế hoạch tháng.`);
+                      setTimeout(() => setFormMessage(""), 2000);
+                      setDeletePlanModal(null);
+                    }}
+                    className="w-full text-left p-3 bg-rose-950/30 hover:bg-rose-950/60 border border-rose-900/50 hover:border-rose-800 rounded-lg transition group flex flex-col gap-1 cursor-pointer"
+                    id="btn-option-delete-all"
+                  >
+                    <span className="font-bold text-rose-400 group-hover:text-rose-300 text-xs flex items-center gap-1.5">
+                      Phương án 1: Xóa mã hàng khỏi bảng Kế hoạch tháng
+                    </span>
+                    <span className="text-[10px] text-rose-400/70 leading-normal font-sans">
+                      Mã hàng sẽ bị loại bỏ khỏi bảng Kế hoạch tháng này (vẫn giữ lại trong danh mục cấu hình sản phẩm).
+                    </span>
+                  </button>
+
+                  {/* Option 2: Chỉ xóa toàn bộ kế hoạch ngày (giữ lại dòng trong bảng) */}
+                  <button
+                    onClick={() => {
+                      const { prodId, code } = deletePlanModal;
+                      setMonthlyPlan((prev) => {
+                        const next = { ...prev };
+                        if (!next[currentYearMonth]) {
+                          next[currentYearMonth] = {};
+                        } else {
+                          next[currentYearMonth] = { ...next[currentYearMonth] };
+                        }
+                        next[currentYearMonth][prodId] = {};
+                        return next;
+                      });
+                      setFormMessage(`✅ Đã xóa trắng toàn bộ kế hoạch ngày của mã hàng ${code}`);
+                      setTimeout(() => setFormMessage(""), 2000);
+                      setDeletePlanModal(null);
+                    }}
+                    className="w-full text-left p-3 bg-slate-800/60 hover:bg-slate-800 border border-slate-700 rounded-lg transition group flex flex-col gap-1 cursor-pointer"
+                    id="btn-option-clear-days"
+                  >
+                    <span className="font-bold text-slate-200 group-hover:text-white text-xs flex items-center gap-1.5">
+                      Phương án 2: Chỉ xóa toàn bộ kế hoạch ngày
+                    </span>
+                    <span className="text-[10px] text-slate-400 leading-normal font-sans">
+                      Giữ lại mã hàng trong danh sách, chỉ xóa trắng toàn bộ sản lượng kế hoạch của các ngày.
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 bg-slate-950/40 border-t border-slate-800/60 flex justify-end gap-2">
+                <button
+                  onClick={() => setDeletePlanModal(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white font-bold rounded text-xs transition cursor-pointer"
+                  id="btn-cancel-delete-modal"
+                >
+                  Hủy thao tác
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* MODAL THÊM KẾ HOẠCH SẢN XUẤT THÁNG TỪ CẤU HÌNH SẢN PHẨM */}
+      <AnimatePresence>
+        {isAddPlanModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm" id="add-plan-modal-container">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl overflow-hidden shadow-2xl"
+              id="add-plan-modal"
+            >
+              <div className="p-5 border-b border-slate-800 flex justify-between items-center">
+                <h3 className="font-bold text-slate-100 flex items-center gap-2 text-sm uppercase tracking-wider font-sans">
+                  <PlusCircle className="w-4 h-4 text-emerald-500" />
+                  Thêm mã hàng vào Kế hoạch tháng
+                </h3>
+                <button
+                  onClick={() => setIsAddPlanModalOpen(false)}
+                  className="p-1 hover:bg-slate-800 text-slate-400 hover:text-white rounded transition"
+                  id="btn-close-add-modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4">
+                <p className="text-xs text-slate-300 leading-relaxed font-sans">
+                  Chọn sản phẩm từ danh mục cấu hình để đưa vào bảng lập kế hoạch sản xuất tháng:
+                </p>
+
+                {(() => {
+                  const dedupedProducts = deduplicateProductDefinitions(products);
+                  const planKeys = Object.keys(monthlyPlan[currentYearMonth] || {});
+                  const unplanned = dedupedProducts.filter(p => {
+                    if (filterDivision !== "ALL" && p.group !== filterDivision) return false;
+                    if (monthlyPlan[currentYearMonth]?.[p.id] !== undefined) return false;
+                    const alreadyPresent = planKeys.some(k => isSameProduct(k, p.id, products));
+                    return !alreadyPresent;
+                  });
+
+                  if (unplanned.length === 0) {
+                    return (
+                      <div className="p-4 bg-slate-950/50 border border-slate-800 rounded-lg text-center">
+                        <p className="text-xs text-amber-400 font-sans">
+                          🎉 Tất cả sản phẩm trong cấu hình đều đã có mặt trong Kế hoạch tháng!
+                        </p>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-4">
+                      <div className="space-y-1.5">
+                        <label className="text-[10px] uppercase font-mono tracking-wider text-slate-400 block font-bold">Chọn sản phẩm</label>
+                        <select
+                          value={selectedProductToAdd}
+                          onChange={(e) => setSelectedProductToAdd(e.target.value)}
+                          className="w-full bg-slate-950 border border-slate-800 rounded-lg p-2.5 text-xs text-slate-100 focus:outline-none focus:border-emerald-500 font-sans cursor-pointer"
+                          id="select-product-to-add"
+                        >
+                          <option value="">-- Chọn một mã hàng --</option>
+                          {unplanned.map(p => (
+                            <option key={p.id} value={p.id}>
+                              {p.code} - {p.name} ({p.group})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2">
+                        <button
+                          onClick={() => {
+                            if (unplanned.length === 0) return;
+                            setMonthlyPlan(prev => {
+                              const next = { ...prev };
+                              if (!next[currentYearMonth]) next[currentYearMonth] = {};
+                              unplanned.forEach(p => {
+                                next[currentYearMonth][p.id] = {};
+                              });
+                              return next;
+                            });
+                            setFormMessage(`✅ Đã thêm toàn bộ ${unplanned.length} mã hàng vào Kế hoạch tháng!`);
+                            setTimeout(() => setFormMessage(""), 2000);
+                            setIsAddPlanModalOpen(false);
+                          }}
+                          className="w-full py-2 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 hover:border-slate-600 rounded text-xs font-semibold transition cursor-pointer text-center font-sans"
+                          id="btn-add-all-unplanned"
+                        >
+                          Thêm nhanh tất cả ({unplanned.length})
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="p-4 bg-slate-950/40 border-t border-slate-800/60 flex justify-end gap-2">
+                <button
+                  onClick={() => setIsAddPlanModalOpen(false)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white font-bold rounded text-xs transition cursor-pointer font-sans"
+                  id="btn-cancel-add-modal"
+                >
+                  Đóng
+                </button>
+                <button
+                  onClick={() => {
+                    if (!selectedProductToAdd) return;
+                    setMonthlyPlan(prev => {
+                      const next = { ...prev };
+                      if (!next[currentYearMonth]) next[currentYearMonth] = {};
+                      // Check if already exists under canonical match
+                      const existingMatchKey = Object.keys(next[currentYearMonth]).find(k => isSameProduct(k, selectedProductToAdd, products));
+                      const targetKey = existingMatchKey || selectedProductToAdd;
+                      if (!next[currentYearMonth][targetKey]) {
+                        next[currentYearMonth][targetKey] = {};
+                      }
+                      return next;
+                    });
+                    const p = products.find(item => item.id === selectedProductToAdd);
+                    setFormMessage(`✅ Đã thêm mã hàng ${p?.code || ""} vào Kế hoạch tháng!`);
+                    setTimeout(() => setFormMessage(""), 2000);
+                    setIsAddPlanModalOpen(false);
+                    setSelectedProductToAdd("");
+                  }}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded text-xs transition cursor-pointer font-sans"
+                  disabled={!selectedProductToAdd}
+                  id="btn-confirm-add-plan"
+                >
+                  Thêm vào Kế Hoạch
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+
+
+      {/* FOOTER */}
+      <footer className="border-t border-slate-800 bg-slate-950 py-8 text-xs text-slate-500 mt-12">
+        <div className="w-full max-w-[1800px] mx-auto px-4 grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="space-y-2">
+            <div className="flex items-center gap-1">
+              <span className="font-bold text-white tracking-wider">SUNHOUSE GROUP MES</span>
+            </div>
+            <p className="text-[11px] leading-relaxed">
+              Giải pháp tích hợp điều hành, số hóa bảng ghi và đánh giá năng suất lao động lũy kế của dây chuyền lắp ráp (DCLR) ngành Máy lọc nước RO & Bếp Gas gia dụng.
+            </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="font-semibold text-slate-300 block uppercase font-mono text-[10px]">Quy ước kpi & IE tiêu chuẩn</span>
+            <ul className="space-y-1 text-[11px]">
+              <li>• Chu kỳ tiêu chuẩn: 9.03 sản phẩm quy đổi tính trên một người / ngày công.</li>
+              <li>• KPI mục tiêu tối ưu hóa lao động: Năm đạt 110%. Tháng 7-12: DCRO 125%, DCBG 100%, Tổng Phân xưởng 121%.</li>
+              <li>• Địa điểm: Nhà máy SUNHOUSE Bình Dương (DCLR NMBD).</li>
+            </ul>
+          </div>
+
+          <div className="space-y-1.5 md:text-right">
+            <span className="font-semibold text-slate-700 block uppercase font-mono text-[10px]">Trạng thái dữ liệu & Cloud</span>
+            <p className="text-[11px] leading-normal">
+              Ngày làm việc đang mở: <strong className="text-slate-700 font-mono">{formDate.split("-").reverse().join("/")}</strong>. <br />
+              Chế độ: <strong className="text-rose-600 font-mono">Lưu cục bộ + Đồng bộ thủ công Supabase</strong>. <br />
+              Tắt Realtime WebSocket để tối ưu hạn mức miễn phí.
+            </p>
+          </div>
+        </div>
+      </footer>
+
+      {/* Nút cuộn nhanh Lên Đầu Trang / Xuống Cuối Trang */}
+      <div className="fixed bottom-6 right-5 z-40 flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={scrollToTop}
+          className="w-10 h-10 rounded-full bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 shadow-lg flex items-center justify-center transition hover:scale-105 cursor-pointer"
+          title="Cuộn lên đầu trang"
+          aria-label="Cuộn lên đầu trang"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
+        <button
+          type="button"
+          onClick={scrollToBottom}
+          className="w-10 h-10 rounded-full bg-rose-600 hover:bg-rose-700 text-white border border-rose-700 shadow-lg flex items-center justify-center transition hover:scale-105 cursor-pointer"
+          title="Cuộn xuống cuối trang"
+          aria-label="Cuộn xuống cuối trang"
+        >
+          <ArrowDown className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Global Toast Thông báo */}
+      {toastSuccess && (
+        <div className="fixed bottom-6 left-5 z-50 flex items-center gap-3 bg-emerald-950/95 border border-emerald-500 text-emerald-100 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md max-w-md animate-in fade-in slide-in-from-bottom-5 duration-200">
+          <CheckCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+          <div className="flex-1 text-xs">
+            <p className="font-bold text-emerald-200">Thông báo hệ thống</p>
+            <p className="font-mono text-emerald-300 mt-0.5 break-all">{toastSuccess}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastSuccess(null)}
+            className="p-1 hover:bg-emerald-900 rounded text-emerald-300 hover:text-white transition cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Global Toast Thông báo Lỗi Supabase */}
+      {toastError && (
+        <div className="fixed bottom-24 left-5 z-50 flex items-center gap-3 bg-rose-950/95 border border-rose-600 text-rose-100 px-4 py-3 rounded-xl shadow-2xl backdrop-blur-md max-w-md animate-in fade-in slide-in-from-bottom-5 duration-200">
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+          <div className="flex-1 text-xs">
+            <p className="font-bold text-rose-200">Lỗi đồng bộ Supabase</p>
+            <p className="font-mono text-rose-300 mt-0.5 break-all">{toastError}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastError(null)}
+            className="p-1 hover:bg-rose-900 rounded text-rose-300 hover:text-white transition cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+}
