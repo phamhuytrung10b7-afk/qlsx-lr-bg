@@ -1,5 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
+// Scoped public browser config (cho phép dùng trực tiếp trên client cùng Supabase RLS)
+const PUBLIC_SUPABASE_URL = 'https://egdstyqsvsupuftbpikh.supabase.co';
+const PUBLIC_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_jdb8MGYPVJMu37lngbhUJg_pNPIYgLk';
+
 function isValidSupabaseConfig(url: string, key: string): boolean {
   const cleanUrl = url.trim();
   const cleanKey = key.trim();
@@ -30,8 +34,11 @@ function buildSupabaseClient(url: string, key: string): SupabaseClient {
   });
 }
 
-const initialUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
-const initialKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const envKey = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+
+const initialUrl = isValidSupabaseConfig(envUrl, envKey) ? envUrl : PUBLIC_SUPABASE_URL;
+const initialKey = isValidSupabaseConfig(envUrl, envKey) ? envKey : PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
 export let isSupabaseConfigured: boolean = isValidSupabaseConfig(initialUrl, initialKey);
 export let supabase: SupabaseClient | null = isSupabaseConfigured
@@ -40,10 +47,6 @@ export let supabase: SupabaseClient | null = isSupabaseConfigured
 
 let runtimeConfigPromise: Promise<boolean> | null = null;
 
-/**
- * Fallback đọc cấu hình Supabase công khai từ máy chủ (/api/supabase-config)
- * giúp nhận tự động cả biến Secrets đặt ở runtime (SUPABASE_URL / VITE_SUPABASE_URL).
- */
 export async function initRuntimeSupabaseConfig(): Promise<boolean> {
   if (isSupabaseConfigured && supabase) return true;
   if (runtimeConfigPromise) return runtimeConfigPromise;
