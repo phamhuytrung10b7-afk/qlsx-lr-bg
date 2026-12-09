@@ -567,7 +567,7 @@ export function useAppLogic() {
 
       if (dirty.sections.includes("workers")) {
         if (dirty.deletedWorkerIds.length > 0) {
-          tasks.push(deleteWorkersBatch(dirty.deletedWorkerIds));
+          await deleteWorkersBatch(dirty.deletedWorkerIds);
           opsCount++;
         }
         const toUpsert =
@@ -575,7 +575,7 @@ export function useAppLogic() {
             ? workers.filter((w) => dirty.upsertedWorkerIds.includes(w.id))
             : workers;
         if (toUpsert.length > 0) {
-          tasks.push(upsertWorkersDelta(toUpsert));
+          await upsertWorkersDelta(toUpsert);
           opsCount++;
         }
       }
@@ -590,7 +590,7 @@ export function useAppLogic() {
             ? attendanceLogs.filter((a) => dirty.upsertedAttendanceIds.includes(a.id))
             : attendanceLogs;
         if (toUpsert.length > 0) {
-          tasks.push(upsertAttendanceDelta(toUpsert));
+          tasks.push(upsertAttendanceDelta(toUpsert, workers));
           opsCount++;
         }
       }
@@ -1343,9 +1343,10 @@ export function useAppLogic() {
     }
     setSyncStatus("syncing");
     try {
+      // Đẩy workers trước để đảm bảo khóa ngoại attendance_records_worker_id_fkey
+      await saveAllWorkers(workers);
       await Promise.all([
-        saveAllWorkers(workers),
-        upsertAttendanceDelta(attendanceLogs),
+        upsertAttendanceDelta(attendanceLogs, workers),
         saveProducts(products),
         saveProductionLogs(productionLogs),
         saveMonthlyPlan(monthlyPlan),
@@ -4073,10 +4074,15 @@ export function useAppLogic() {
       setSyncStatus("syncing");
       setSyncMessage("Đang đẩy dữ liệu vừa khôi phục lên Supabase Cloud...");
       try {
+        // Phải đẩy bảng workers trước tiên để đảm bảo ràng buộc khóa ngoại attendance_records_worker_id_fkey
+        if (finalWorkers) {
+          await saveAllWorkers(finalWorkers);
+        }
+        const knownWorkers = finalWorkers || prevWorkersRef.current;
+
         const pushTasks: Promise<void>[] = [];
-        if (finalWorkers) pushTasks.push(saveAllWorkers(finalWorkers));
         if (finalAttendance && finalAttendance.length > 0) {
-          pushTasks.push(upsertAttendanceDelta(finalAttendance));
+          pushTasks.push(upsertAttendanceDelta(finalAttendance, knownWorkers));
         }
         if (finalProducts) pushTasks.push(saveProducts(finalProducts));
         if (finalLogs) pushTasks.push(saveProductionLogs(finalLogs));

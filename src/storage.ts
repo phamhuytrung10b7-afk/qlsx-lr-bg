@@ -252,10 +252,15 @@ async function fetchAllPages(
 }
 
 // Helper: Upsert theo từng lô (200 dòng/request) để không vượt giới hạn payload của Supabase Free Tier
+// Tự động lọc trùng ID trong cùng một lô để Postgres không bao giờ báo lỗi ON CONFLICT DO UPDATE twice
 async function upsertInChunks(table: string, rows: any[], chunkSize = 200): Promise<void> {
   if (!supabase || !isSupabaseConfigured || rows.length === 0) return;
-  for (let i = 0; i < rows.length; i += chunkSize) {
-    const chunk = rows.slice(i, i + chunkSize);
+  const dedupedRows =
+    rows[0]?.id !== undefined
+      ? Array.from(new Map(rows.map((r) => [String(r.id), r])).values())
+      : rows;
+  for (let i = 0; i < dedupedRows.length; i += chunkSize) {
+    const chunk = dedupedRows.slice(i, i + chunkSize);
     const { error } = await supabase.from(table).upsert(chunk);
     if (error) throw new Error(`[${table}] ${error.message}`);
   }
@@ -522,9 +527,56 @@ export async function getAttendanceLogs(): Promise<AttendanceRecord[] | null> {
   return readLS<AttendanceRecord[] | null>(LS_KEYS.ATTENDANCE, null);
 }
 
-export async function upsertAttendanceDelta(records: AttendanceRecord[]): Promise<void> {
+export function reconcileAttendanceWorkerIds(
+  records: AttendanceRecord[],
+  workers: Worker[]
+): AttendanceRecord[] {
+  if (!workers || workers.length === 0) return records;
+  const idByLookup = new Map<string, string>();
+  workers.forEach((w) => {
+    idByLookup.set(w.id.toLowerCase(), w.id);
+    if (w.qrCode) idByLookup.set(w.qrCode.toLowerCase(), w.id);
+  });
+  return records.map((r) => {
+    const resolved = idByLookup.get(String(r.workerId || '').trim().toLowerCase());
+    return resolved ? { ...r, workerId: resolved } : r;
+  });
+}
+
+export async function upsertAttendanceDelta(
+  records: AttendanceRecord[],
+  knownWorkers?: Worker[]
+): Promise<void> {
   if (!supabase || !isSupabaseConfigured || records.length === 0) return;
-  await upsertInChunks('attendance_records', records.map(mapAttendanceToDb));
+  const normalized = knownWorkers
+    ? reconcileAttendanceWorkerIds(records, knownWorkers)
+    : records;
+  const dbRows = normalized.map(mapAttendanceToDb);
+  try {
+    await upsertInChunks('attendance_records', dbRows);
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (msg.includes('attendance_records_worker_id_fkey') || msg.includes('foreign key constraint')) {
+      // Lọc bỏ các lượt điểm danh mồ côi (nhân sự đã bị xóa ở máy offline trước đó) để không chặn đồng bộ toàn hệ thống
+      const { data: validWorkers, error: wErr } = await supabase.from('workers').select('id');
+      if (wErr) throw err;
+      const validMap = new Map<string, string>();
+      (validWorkers || []).forEach((w: any) => {
+        if (w?.id) validMap.set(String(w.id).toLowerCase(), String(w.id));
+      });
+      const safeRows = dbRows
+        .map((r) => {
+          const matchedId = validMap.get(String(r.worker_id || '').trim().toLowerCase());
+          return matchedId ? { ...r, worker_id: matchedId } : null;
+        })
+        .filter((r): r is NonNullable<typeof r> => r !== null);
+      if (safeRows.length > 0) {
+        await upsertInChunks('attendance_records', safeRows);
+      }
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deleteAttendanceLogsBatch(ids: string[]): Promise<void> {
@@ -630,16 +682,55 @@ export async function getProductionLogs(): Promise<ProductionLog[] | null> {
   return readLS<ProductionLog[] | null>(LS_KEYS.LOGS, null);
 }
 
+async function upsertProductionLogsSafe(logs: ProductionLog[]): Promise<void> {
+  if (!supabase || !isSupabaseConfigured || logs.length === 0) return;
+  // Loại bỏ bản ghi trùng khóa (work_date, product_code, shift) trong cùng tập dữ liệu trước khi đẩy
+  const dedupByComposite = new Map<string, ReturnType<typeof mapLogToDb>>();
+  for (const log of logs) {
+    const dbRow = mapLogToDb(log);
+    const compKey = `${dbRow.work_date || ''}__${dbRow.product_code || ''}__${dbRow.shift || ''}`;
+    const existing = dedupByComposite.get(compKey);
+    if (!existing || (Number(dbRow.actual_units) || 0) >= (Number(existing.actual_units) || 0)) {
+      dedupByComposite.set(compKey, dbRow);
+    }
+  }
+  const dedupById = Array.from(
+    new Map(Array.from(dedupByComposite.values()).map((r) => [String(r.id), r])).values()
+  );
+
+  const chunkSize = 200;
+  for (let i = 0; i < dedupById.length; i += chunkSize) {
+    const chunk = dedupById.slice(i, i + chunkSize);
+    const { error } = await supabase.from('production_logs').upsert(chunk);
+    if (!error) continue;
+    const msg = String(error.message || '');
+    if (
+      msg.includes('idx_prod_logs_workdate_product_shift') ||
+      msg.includes('production_logs_work_date_product_code_shift_key') ||
+      msg.includes('duplicate key value')
+    ) {
+      // Nếu DB đã có dòng cùng (work_date, product_code, shift) với id khác, cập nhật theo khóa nghiệp vụ
+      const withoutId = chunk.map(({ id: _omitId, ...rest }) => rest);
+      const { error: retryErr } = await supabase
+        .from('production_logs')
+        .upsert(withoutId, { onConflict: 'work_date,product_code,shift' });
+      if (retryErr) throw new Error(`[production_logs] ${retryErr.message}`);
+    } else {
+      throw new Error(`[production_logs] ${error.message}`);
+    }
+  }
+}
+
 export async function saveProductionLogs(logs: ProductionLog[]): Promise<void> {
   writeLS(LS_KEYS.LOGS, logs);
   if (supabase && isSupabaseConfigured && logs.length > 0) {
-    await upsertInChunks('production_logs', logs.map(mapLogToDb));
+    await upsertProductionLogsSafe(logs);
   }
 }
 
 export async function upsertProductionLogsDelta(logs: ProductionLog[]): Promise<void> {
   if (!supabase || !isSupabaseConfigured || logs.length === 0) return;
-  await upsertInChunks('production_logs', logs.map(mapLogToDb));
+  await upsertProductionLogsSafe(logs);
 }
 
 export async function deleteProductionLogsBatch(ids: string[]): Promise<void> {

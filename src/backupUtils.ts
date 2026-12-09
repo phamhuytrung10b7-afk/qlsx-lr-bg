@@ -650,10 +650,28 @@ export function parseSystemExcelBackup(
           Object.assign(planMap, compactMonthlyPlan(jsonPlan as any));
           continue;
         }
-        const ymRaw = String(pickField(r, ['ym', 'yearMonth', 'Tháng', 'Thang', 'monthKey']) || '').trim();
-        const ym = /^\d{4}-\d{2}/.test(ymRaw) ? ymRaw.slice(0, 7) : ymRaw;
+        const ymRaw = String(
+          pickField(r, ['ym', 'yearMonth', 'Tháng', 'Thang', 'monthKey', 'Kỳ']) || ''
+        ).trim();
+        let ym = '';
+        if (/^\d{4}[\/\-]\d{1,2}/.test(ymRaw)) {
+          const m = ymRaw.match(/^(\d{4})[\/\-](\d{1,2})/);
+          if (m) ym = `${m[1]}-${m[2].padStart(2, '0')}`;
+        } else if (/^\d{1,2}[\/\-]\d{4}/.test(ymRaw)) {
+          const m = ymRaw.match(/^(\d{1,2})[\/\-](\d{4})/);
+          if (m) ym = `${m[2]}-${m[1].padStart(2, '0')}`;
+        } else {
+          const mTh = ymRaw.match(/(\d{1,2})\D+(\d{4})/);
+          if (mTh) ym = `${mTh[2]}-${mTh[1].padStart(2, '0')}`;
+        }
+
+        const dateColStr = normalizeDateStr(pickField(r, ['date', 'Ngày SX', 'NgaySX']));
+        if (!ym && /^\d{4}-\d{2}-\d{2}$/.test(dateColStr)) {
+          ym = dateColStr.slice(0, 7);
+        }
+
         const prodRaw = String(
-          pickField(r, ['productId', 'product_id', 'code', 'Mã SP', 'MaSP', 'Mã hàng']) || ''
+          pickField(r, ['productId', 'product_id', 'code', 'Mã SP', 'MaSP', 'Mã hàng', 'Model']) || ''
         ).trim();
         const matched = productByCodeOrId.get(prodRaw.toLowerCase());
         const prodId = matched?.id || prodRaw;
@@ -663,8 +681,8 @@ export function parseSystemExcelBackup(
         if (!planMap[ym][prodId]) planMap[ym][prodId] = {};
 
         // Dạng dòng đơn (day, qty)
-        const singleDay = pickField(r, ['day', 'Ngày']);
-        const singleQty = pickField(r, ['qty', 'plan', 'Số lượng', 'SL']);
+        const singleDay = pickField(r, ['day', 'Ngày', 'Ngay']);
+        const singleQty = pickField(r, ['qty', 'plan', 'Số lượng', 'SL', 'KHSX']);
         if (singleDay !== undefined && singleQty !== undefined) {
           const dNum = parseInt(String(singleDay), 10);
           const qNum = toNum(singleQty, 0);
@@ -676,7 +694,7 @@ export function parseSystemExcelBackup(
 
         // Dạng bảng ngang 31 ngày ('1'..'31' hoặc 'Ngày 1'..'Ngày 31' hoặc 'N1'..'N31')
         for (const [k, v] of Object.entries(r)) {
-          const m = k.trim().match(/^(?:ngày\s*|ngay\s*|n|day\s*)?(\d{1,2})$/i);
+          const m = k.trim().match(/^(?:ngày\s*|ngay\s*|n|day\s*)?0?(\d{1,2})$/i);
           if (m) {
             const dNum = parseInt(m[1], 10);
             const qNum = toNum(v, 0);
@@ -686,7 +704,10 @@ export function parseSystemExcelBackup(
           }
         }
       }
-      bundle.monthlyPlan = compactMonthlyPlan(planMap);
+      const compactedPlan = compactMonthlyPlan(planMap);
+      if (Object.keys(compactedPlan).length > 0) {
+        bundle.monthlyPlan = compactedPlan;
+      }
       bundle.matchedSheets.push(sheetName);
       continue;
     }
