@@ -14,7 +14,7 @@ import {
   ScannedImeiRecord,
 } from './types';
 import { compactNumberMap, compactMonthlyPlan } from './storage';
-import { canonicalizeHourlyActuals } from './appUtils';
+import { canonicalizeHourlyActuals, findProductByIdOrCode } from './appUtils';
 
 export interface ParsedBackupBundle {
   workers?: Worker[];
@@ -45,7 +45,7 @@ function normText(s: unknown): string {
     .replace(/[^a-z0-9]/g, '');
 }
 
-function pickField(row: Record<string, any>, aliases: string[]): any {
+export function pickField(row: Record<string, any>, aliases: string[]): any {
   for (const alias of aliases) {
     if (row[alias] !== undefined && row[alias] !== '') return row[alias];
   }
@@ -58,7 +58,7 @@ function pickField(row: Record<string, any>, aliases: string[]): any {
   return undefined;
 }
 
-function toNum(v: unknown, fallback = 0): number {
+export function toNum(v: unknown, fallback = 0): number {
   if (typeof v === 'number') return Number.isFinite(v) ? v : fallback;
   if (typeof v === 'string') {
     const cleaned = v.replace(/,/g, '').replace(/%/g, '').trim();
@@ -108,7 +108,7 @@ function normalizeDateStr(v: unknown): string {
 }
 
 // Đọc sheet thông minh: tự tìm dòng tiêu đề thật nếu dòng đầu là tiêu đề gộp ô / banner
-function readSheetSmart(ws: XLSX.WorkSheet): Record<string, any>[] {
+export function readSheetSmart(ws: XLSX.WorkSheet): Record<string, any>[] {
   const direct = XLSX.utils.sheet_to_json<Record<string, any>>(ws, { defval: '' });
   if (direct.length === 0) return [];
 
@@ -681,7 +681,9 @@ export function parseSystemExcelBackup(
         const prodRaw = String(
           pickField(r, ['productId', 'product_id', 'code', 'Mã SP', 'MaSP', 'Mã hàng', 'Model']) || ''
         ).trim();
-        const matched = productByCodeOrId.get(prodRaw.toLowerCase());
+        const matched =
+          productByCodeOrId.get(prodRaw.toLowerCase()) ||
+          findProductByIdOrCode(prodRaw, existingProducts);
         const prodId = matched?.id || prodRaw;
         if (!ym || !prodId) continue;
 

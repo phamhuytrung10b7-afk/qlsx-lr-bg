@@ -283,6 +283,8 @@ export default function App() {
     setIsAddPlanModalOpen,
     handleExportMonthlyPlan,
     handleMonthlyPlanUpload,
+    handleSaveMonthlyPlanToCloud,
+    isSavingPlanCloud,
     monthlyPlan,
     currentYearMonth,
     handleClearMonthlyPlanRow,
@@ -919,6 +921,10 @@ export default function App() {
       setIsAddPlanModalOpen={setIsAddPlanModalOpen}
       handleExportMonthlyPlan={handleExportMonthlyPlan}
       handleMonthlyPlanUpload={handleMonthlyPlanUpload}
+      handleSaveMonthlyPlanToCloud={handleSaveMonthlyPlanToCloud}
+      isSavingPlanCloud={isSavingPlanCloud}
+      isSupabaseConfigured={isSupabaseConfigured}
+      planDirty={dirtySections.includes("plan")}
       products={products}
       monthlyPlan={monthlyPlan}
       currentYearMonth={currentYearMonth}

@@ -683,6 +683,306 @@ export function extractGroupWorkerMaps(
   return { official, seasonal, total };
 }
 
+export function computePrevDayNetBalanceFromState(
+  productId: string,
+  dateStr: string,
+  monthlyPlan: Record<string, Record<string, Record<number, number>>> | undefined,
+  productionLogs: Array<{
+    date?: string;
+    productId?: string;
+    actualUnits?: number;
+    hourlyActuals?: Record<string, number>;
+  }>,
+  prodList: any[] = []
+): number {
+  if (!dateStr) return 0;
+  const parts = dateStr.split("-");
+  if (parts.length < 3) return 0;
+  const ym = `${parts[0]}-${parts[1]}`;
+  const curDay = parseInt(parts[2], 10);
+  if (isNaN(curDay) || curDay <= 1) return 0;
+
+  let cumPlan = 0;
+  for (let d = 1; d < curDay; d++) {
+    cumPlan += getPlanQtyForProductDay(monthlyPlan, ym, productId, d, prodList);
+  }
+
+  let cumActual = 0;
+  (productionLogs || []).forEach((l) => {
+    if (!l.date || !l.date.startsWith(ym)) return;
+    const logDay = parseInt(l.date.split("-")[2], 10);
+    if (isNaN(logDay) || logDay >= curDay) return;
+    if (isSameProduct(l.productId, productId, prodList)) {
+      cumActual += calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0;
+    }
+  });
+
+  return cumPlan - cumActual;
+}
+
+export function computePrevDayLeftoverFromState(
+  productId: string,
+  dateStr: string,
+  monthlyPlan: Record<string, Record<string, Record<number, number>>> | undefined,
+  productionLogs: Array<{
+    date?: string;
+    productId?: string;
+    actualUnits?: number;
+    hourlyActuals?: Record<string, number>;
+  }>,
+  prodList: any[] = []
+): number {
+  return Math.max(
+    0,
+    computePrevDayNetBalanceFromState(productId, dateStr, monthlyPlan, productionLogs, prodList)
+  );
+}
+
+export function findMonthlyPlanEntryKey(
+  ymPlan: Record<string, Record<number, number>> | undefined,
+  productId: string,
+  prodList: any[] = []
+): string | undefined {
+  if (!ymPlan) return undefined;
+  if (ymPlan[productId] !== undefined) return productId;
+  return Object.keys(ymPlan).find((k) => isSameProduct(k, productId, prodList));
+}
+
+export function buildFormItemsFromLogsAndPlan(params: {
+  dateStr: string;
+  shift?: string;
+  productionLogs: Array<{
+    id?: string;
+    date: string;
+    shift?: string;
+    productId: string;
+    dailyPlan?: number;
+    delayedWeeklyQty?: number;
+    actualUnits?: number;
+    hourlyActuals?: Record<string, number>;
+  }>;
+  monthlyPlan: Record<string, Record<string, Record<number, number>>> | undefined;
+  products: any[];
+}): FormModelItem[] {
+  const { dateStr, shift, productionLogs, monthlyPlan, products } = params;
+  const parts = (dateStr || "").split("-");
+  const ym = parts.length >= 2 ? `${parts[0]}-${parts[1]}` : "";
+  const dayNum = parts.length >= 3 ? parseInt(parts[2], 10) : NaN;
+  const uniqueProds = deduplicateProductDefinitions(products || []);
+
+  const dayLogs = (productionLogs || []).filter(
+    (l) => l.date === dateStr && (!shift || l.shift === shift)
+  );
+
+  const items: FormModelItem[] = [];
+  const presentKeys = new Set<string>();
+
+  dayLogs.forEach((l, idx) => {
+    const resolved = findProductByIdOrCode(l.productId, uniqueProds) || findProductByIdOrCode(l.productId, products);
+    const pid = resolved?.id || l.productId;
+    const planQty =
+      ym && !isNaN(dayNum) ? getPlanQtyForProductDay(monthlyPlan, ym, pid, dayNum, products) : 0;
+    const logPlan =
+      l.dailyPlan !== undefined && l.dailyPlan !== null ? Number(l.dailyPlan) || 0 : 0;
+    const effectiveDailyPlan = logPlan > 0 ? logPlan : planQty;
+    const cKey = getCanonicalProductKey(pid, products);
+    if (cKey) presentKeys.add(cKey);
+    items.push({
+      id: l.id || `item-${dateStr}-${idx}-${pid}`,
+      productId: pid,
+      dailyPlan: effectiveDailyPlan,
+      delayedWeeklyQty: l.delayedWeeklyQty,
+      hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
+    });
+  });
+
+  if (ym && !isNaN(dayNum)) {
+    uniqueProds.forEach((p) => {
+      if (!p?.id) return;
+      const planVal = getPlanQtyForProductDay(monthlyPlan, ym, p.id, dayNum, products);
+      const leftover = computePrevDayLeftoverFromState(
+        p.id,
+        dateStr,
+        monthlyPlan,
+        productionLogs,
+        products
+      );
+      if (planVal <= 0 && leftover <= 0) return;
+      const cKey = getCanonicalProductKey(p.id, products);
+      if (cKey && presentKeys.has(cKey)) return;
+      if (cKey) presentKeys.add(cKey);
+      items.push({
+        id: `plan-${dateStr}-${p.id}`,
+        productId: p.id,
+        dailyPlan: planVal,
+        hourlyActuals: {},
+      });
+    });
+
+    // Dự phòng nếu KHSX tháng có mã chưa nằm trong uniqueProds nhưng khớp theo key
+    const ymPlan = monthlyPlan?.[ym] || {};
+    Object.entries(ymPlan).forEach(([rawKey, dayMap]) => {
+      const planVal = Number(dayMap?.[dayNum]) || 0;
+      if (planVal <= 0) return;
+      const resolved = findProductByIdOrCode(rawKey, uniqueProds) || findProductByIdOrCode(rawKey, products);
+      const pid = resolved?.id || rawKey;
+      const cKey = getCanonicalProductKey(pid, products);
+      if (cKey && presentKeys.has(cKey)) return;
+      if (cKey) presentKeys.add(cKey);
+      items.push({
+        id: `plan-${dateStr}-${pid}`,
+        productId: pid,
+        dailyPlan: planVal,
+        hourlyActuals: {},
+      });
+    });
+  }
+
+  if (items.length === 0) {
+    const fallbackProd = uniqueProds[0] || products[0];
+    return [
+      {
+        id: `empty-${dateStr}-1`,
+        productId: fallbackProd?.id || "mln-01",
+        dailyPlan: 0,
+        hourlyActuals: {},
+      },
+    ];
+  }
+
+  return deduplicateFormModelItems(items, products);
+}
+
+function areFormModelItemsEquivalent(a: FormModelItem[], b: FormModelItem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.productId !== y.productId ||
+      (Number(x.dailyPlan) || 0) !== (Number(y.dailyPlan) || 0) ||
+      (x.delayedWeeklyQty ?? null) !== (y.delayedWeeklyQty ?? null)
+    ) {
+      return false;
+    }
+    const xKeys = Object.keys(x.hourlyActuals || {}).filter((k) => (x.hourlyActuals[k] || 0) > 0);
+    const yKeys = Object.keys(y.hourlyActuals || {}).filter((k) => (y.hourlyActuals[k] || 0) > 0);
+    if (xKeys.length !== yKeys.length) return false;
+    for (const k of xKeys) {
+      if ((x.hourlyActuals[k] || 0) !== (y.hourlyActuals[k] || 0)) return false;
+    }
+  }
+  return true;
+}
+
+export function mergePlanIntoFormItems(params: {
+  prevItems: FormModelItem[];
+  dateStr: string;
+  monthlyPlan: Record<string, Record<string, Record<number, number>>> | undefined;
+  productionLogs: Array<{
+    date?: string;
+    productId?: string;
+    actualUnits?: number;
+    hourlyActuals?: Record<string, number>;
+  }>;
+  products: any[];
+  removedProductIds?: Set<string>;
+}): FormModelItem[] {
+  const { prevItems, dateStr, monthlyPlan, productionLogs, products, removedProductIds } = params;
+  const parts = (dateStr || "").split("-");
+  if (parts.length < 3) return prevItems;
+  const ym = `${parts[0]}-${parts[1]}`;
+  const dayNum = parseInt(parts[2], 10);
+  if (isNaN(dayNum)) return prevItems;
+
+  const uniqueProds = deduplicateProductDefinitions(products || []);
+  const removedKeys = new Set<string>();
+  if (removedProductIds && removedProductIds.size > 0) {
+    removedProductIds.forEach((rid) => {
+      const k = getCanonicalProductKey(rid, products);
+      if (k) removedKeys.add(k);
+    });
+  }
+
+  const nextItems: FormModelItem[] = [];
+  const presentKeys = new Set<string>();
+
+  for (const it of prevItems) {
+    const resolved = findProductByIdOrCode(it.productId, uniqueProds) || findProductByIdOrCode(it.productId, products);
+    const pid = resolved?.id || it.productId;
+    const cKey = getCanonicalProductKey(pid, products);
+    const planVal = getPlanQtyForProductDay(monthlyPlan, ym, pid, dayNum, products);
+    const leftover = computePrevDayLeftoverFromState(
+      pid,
+      dateStr,
+      monthlyPlan,
+      productionLogs,
+      products
+    );
+    const actualSum = calculateModelTotalActual(it.hourlyActuals);
+    const isPlaceholderRow =
+      it.id.startsWith("init-") ||
+      it.id.startsWith("empty-") ||
+      it.id.startsWith("plan-") ||
+      it.id.startsWith("sync-");
+
+    // Bỏ qua dòng placeholder rỗng nếu model không còn kế hoạch/trễ KH/thực tế
+    if (isPlaceholderRow && actualSum === 0 && planVal <= 0 && leftover <= 0) {
+      continue;
+    }
+
+    // Nếu KHSX Tháng có giá trị > 0 hoặc đây là dòng tự đồng bộ từ KHSX -> cập nhật KHSX Ngày theo KHSX Tháng
+    const updatedDailyPlan =
+      planVal > 0 || isPlaceholderRow ? planVal : Number(it.dailyPlan) || 0;
+
+    if (cKey) presentKeys.add(cKey);
+    nextItems.push({
+      ...it,
+      productId: pid,
+      dailyPlan: updatedDailyPlan,
+    });
+  }
+
+  // Tự động nạp thêm tất cả các model có KHSX hoặc tồn đọng từ đầu tháng cho ngày này
+  uniqueProds.forEach((p) => {
+    if (!p?.id) return;
+    const cKey = getCanonicalProductKey(p.id, products);
+    if (cKey && (presentKeys.has(cKey) || removedKeys.has(cKey))) return;
+    const planVal = getPlanQtyForProductDay(monthlyPlan, ym, p.id, dayNum, products);
+    const leftover = computePrevDayLeftoverFromState(
+      p.id,
+      dateStr,
+      monthlyPlan,
+      productionLogs,
+      products
+    );
+    if (planVal <= 0 && leftover <= 0) return;
+    if (cKey) presentKeys.add(cKey);
+    nextItems.push({
+      id: `plan-${dateStr}-${p.id}`,
+      productId: p.id,
+      dailyPlan: planVal,
+      hourlyActuals: {},
+    });
+  });
+
+  if (nextItems.length === 0) {
+    const fallbackProd = uniqueProds[0] || products[0];
+    const fallbackArr: FormModelItem[] = [
+      {
+        id: `empty-${dateStr}-1`,
+        productId: fallbackProd?.id || "mln-01",
+        dailyPlan: 0,
+        hourlyActuals: {},
+      },
+    ];
+    return areFormModelItemsEquivalent(prevItems, fallbackArr) ? prevItems : fallbackArr;
+  }
+
+  const deduped = deduplicateFormModelItems(nextItems, products);
+  return areFormModelItemsEquivalent(prevItems, deduped) ? prevItems : deduped;
+}
+
 export const DigitalClock = () => {
   const [time, setTime] = useState(new Date().toLocaleTimeString("vi-VN", { hour12: false }));
   useEffect(() => {

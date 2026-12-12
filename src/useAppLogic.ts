@@ -50,6 +50,10 @@ import {
   resolveLogEquivalentFactor,
   getSlotEffectiveWorkers,
   extractGroupWorkerMaps,
+  computePrevDayNetBalanceFromState,
+  computePrevDayLeftoverFromState,
+  buildFormItemsFromLogsAndPlan,
+  mergePlanIntoFormItems,
 } from "./appUtils";
 import { isSupabaseConfigured, initRuntimeSupabaseConfig } from "./supabaseClient";
 import {
@@ -101,7 +105,13 @@ import {
   getLocalStorageUsage,
   optimizeLocalStorage,
 } from "./storage";
-import { parseSystemExcelBackup, ParsedBackupBundle } from "./backupUtils";
+import {
+  parseSystemExcelBackup,
+  ParsedBackupBundle,
+  readSheetSmart,
+  pickField,
+  toNum,
+} from "./backupUtils";
 
 function stableNumberMapEq(
   a?: Record<string, number> | null,
@@ -288,6 +298,9 @@ export function useAppLogic() {
   const formDateRef = useRef<string>(todayStr);
   const formShiftRef = useRef<string>("Ca HC (08:00 - 17:00)");
   const [isSavingProductionCloud, setIsSavingProductionCloud] = useState(false);
+  const [isSavingPlanCloud, setIsSavingPlanCloud] = useState(false);
+  const planAutoPushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const planSkipAutoSyncRef = useRef(false);
 
   const showToastSuccess = useCallback((msg: string) => {
     setToastSuccess(msg);
@@ -472,9 +485,51 @@ export function useAppLogic() {
 
   const prevPlanRef = useRef(monthlyPlan);
   useEffect(() => {
-    writeLS(LS_KEYS.MONTHLY_PLAN, compactMonthlyPlan(monthlyPlan));
+    return () => {
+      if (planAutoPushTimerRef.current) {
+        clearTimeout(planAutoPushTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const compacted = compactMonthlyPlan(monthlyPlan);
+    writeLS(LS_KEYS.MONTHLY_PLAN, compacted);
     if (hasMountedRef.current && !isHydratingRef.current && prevPlanRef.current !== monthlyPlan) {
-      markDirty("plan");
+      if (planSkipAutoSyncRef.current) {
+        planSkipAutoSyncRef.current = false;
+      } else {
+        markDirty("plan");
+        if (isSupabaseConfigured) {
+          if (planAutoPushTimerRef.current) {
+            clearTimeout(planAutoPushTimerRef.current);
+          }
+          planAutoPushTimerRef.current = setTimeout(async () => {
+            try {
+              setIsSavingPlanCloud(true);
+              await saveMonthlyPlan(compacted);
+              const nowIso = new Date().toISOString();
+              tableCursorsRef.current = { ...tableCursorsRef.current, plan: nowIso };
+              writeTableCursors(tableCursorsRef.current);
+              setDirtyState((prevDirty) => {
+                const remaining = prevDirty.sections.filter((s) => s !== "plan");
+                const nextDirty: DirtySyncState = { ...prevDirty, sections: remaining };
+                writeDirtyState(nextDirty);
+                setSyncStatus(remaining.length === 0 ? "synced" : "pending");
+                return nextDirty;
+              });
+              const nowLabel = new Date().toLocaleTimeString("vi-VN");
+              setLastSyncAt(nowLabel);
+              writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+              setSyncMessage(`Đã tự động lưu KHSX Tháng lên Supabase lúc ${nowLabel}`);
+            } catch (err: any) {
+              console.warn("Auto-sync monthlyPlan failed:", err);
+            } finally {
+              setIsSavingPlanCloud(false);
+            }
+          }, 1500);
+        }
+      }
     }
     prevPlanRef.current = monthlyPlan;
     setStorageInfo(getLocalStorageUsage());
@@ -957,9 +1012,9 @@ export function useAppLogic() {
           nextCursors.plan = resPlan.maxUpdatedAt || wmData?.plan?.max_at || nextCursors.plan || nowIsoFallback;
         }
 
-        // 5. Production Logs + cập nhật in-place bảng nhập ca đang mở
+        // 5. Production Logs + cập nhật in-place bảng nhập ca đang mở (liên kết tự động KHSX Tháng)
+        let finalLogs: ProductionLog[] | null = null;
         if (resLogs) {
-          let finalLogs: ProductionLog[] | null = null;
           if (modes.logs === "full") {
             if (resLogs.items.length > 0 || (wmData?.logs?.cnt === 0 && cursors.logs !== null)) {
               finalLogs = resLogs.items;
@@ -977,26 +1032,30 @@ export function useAppLogic() {
           if (finalLogs) {
             logsRef.current = finalLogs;
             setProductionLogs(finalLogs);
+          }
+          nextCursors.logs = resLogs.maxUpdatedAt || wmData?.logs?.max_at || nextCursors.logs || nowIsoFallback;
+        }
 
-            const curDate = formDateRef.current;
-            const curShift = formShiftRef.current;
-            const dayLogs = finalLogs.filter(
-              (l) => l.date === curDate && (!curShift || l.shift === curShift)
+        if (finalLogs || pulledSections.has("plan") || pulledSections.has("products")) {
+          const activeLogs = finalLogs || logsRef.current;
+          const curDate = formDateRef.current;
+          const curShift = formShiftRef.current;
+          const dayLogs = activeLogs.filter(
+            (l) => l.date === curDate && (!curShift || l.shift === curShift)
+          );
+
+          if (finalLogs) {
+            setFormModelItems(
+              buildFormItemsFromLogsAndPlan({
+                dateStr: curDate,
+                shift: curShift,
+                productionLogs: activeLogs,
+                monthlyPlan: latestPlan,
+                products: latestProducts,
+              })
             );
-            if (dayLogs.length > 0) {
-              const ym = curDate.slice(0, 7);
-              const dayNum = parseInt(curDate.split("-")[2], 10);
-              const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
-                id: l.id || `item-${curDate}-${idx}`,
-                productId: l.productId,
-                dailyPlan:
-                  l.dailyPlan ??
-                  getPlanQtyForProductDay(latestPlan, ym, l.productId, dayNum, latestProducts),
-                delayedWeeklyQty: l.delayedWeeklyQty,
-                hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
-              }));
-              setFormModelItems(deduplicateFormModelItems(refreshedItems, latestProducts));
 
+            if (dayLogs.length > 0) {
               const extraSlots: string[] = [];
               dayLogs.forEach((l) => {
                 if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
@@ -1007,23 +1066,33 @@ export function useAppLogic() {
               if (extraSlots.length > 0) {
                 setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
               }
-
-              const roMaps = extractGroupWorkerMaps(finalLogs, curDate, "MLN", curShift);
-              const rmaMaps = extractGroupWorkerMaps(finalLogs, curDate, "RMA", curShift);
-              const bgMaps = extractGroupWorkerMaps(finalLogs, curDate, "BG", curShift);
-
-              setFormOfficialWorkersRO(roMaps.official);
-              setFormSeasonalWorkersRO(roMaps.seasonal);
-              setFormHourlyWorkersRO(roMaps.total);
-              setFormOfficialWorkersRMA(rmaMaps.official);
-              setFormSeasonalWorkersRMA(rmaMaps.seasonal);
-              setFormHourlyWorkersRMA(rmaMaps.total);
-              setFormOfficialWorkersBG(bgMaps.official);
-              setFormSeasonalWorkersBG(bgMaps.seasonal);
-              setFormHourlyWorkersBG(bgMaps.total);
             }
+
+            const roMaps = extractGroupWorkerMaps(activeLogs, curDate, "MLN", curShift);
+            const rmaMaps = extractGroupWorkerMaps(activeLogs, curDate, "RMA", curShift);
+            const bgMaps = extractGroupWorkerMaps(activeLogs, curDate, "BG", curShift);
+
+            setFormOfficialWorkersRO(roMaps.official);
+            setFormSeasonalWorkersRO(roMaps.seasonal);
+            setFormHourlyWorkersRO(roMaps.total);
+            setFormOfficialWorkersRMA(rmaMaps.official);
+            setFormSeasonalWorkersRMA(rmaMaps.seasonal);
+            setFormHourlyWorkersRMA(rmaMaps.total);
+            setFormOfficialWorkersBG(bgMaps.official);
+            setFormSeasonalWorkersBG(bgMaps.seasonal);
+            setFormHourlyWorkersBG(bgMaps.total);
+          } else {
+            setFormModelItems((prev) =>
+              mergePlanIntoFormItems({
+                prevItems: prev,
+                dateStr: curDate,
+                monthlyPlan: latestPlan,
+                productionLogs: activeLogs,
+                products: latestProducts,
+                removedProductIds: removedProductIdsRef.current,
+              })
+            );
           }
-          nextCursors.logs = resLogs.maxUpdatedAt || wmData?.logs?.max_at || nextCursors.logs || nowIsoFallback;
         }
 
         // 6. Monthly Targets
@@ -1401,22 +1470,29 @@ export function useAppLogic() {
   // Theo dõi các model bị bấm xóa khỏi form để dọn sạch bản ghi cũ tương ứng khi bấm Lưu Nhật Ký Ca
   const removedProductIdsRef = useRef<Set<string>>(new Set());
 
-  const [formModelItems, setFormModelItems] = useState<FormModelItem[]>(() => {
-    const logsForToday = productionLogs.filter((l) => l.date === todayStr);
-    if (logsForToday.length > 0) {
-      return logsForToday.map((l, idx) => ({
-        id: l.id || `item-${idx}-${l.productId}`,
-        productId: l.productId,
-        dailyPlan: l.dailyPlan,
-        delayedWeeklyQty: l.delayedWeeklyQty,
-        hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
-      }));
-    }
-    return [
-      { id: "init-mln-01", productId: "mln-01", dailyPlan: 340, hourlyActuals: {} },
-      { id: "init-bg-01", productId: "bg-01", dailyPlan: 400, hourlyActuals: {} },
-    ];
-  });
+  const [formModelItems, setFormModelItems] = useState<FormModelItem[]>(() =>
+    buildFormItemsFromLogsAndPlan({
+      dateStr: todayStr,
+      shift: formShift,
+      productionLogs,
+      monthlyPlan,
+      products,
+    })
+  );
+
+  // Tự động liên kết mọi thay đổi từ KHSX Tháng / Danh mục SP sang bảng Ghi Nhật Ký Ca đang mở
+  useEffect(() => {
+    setFormModelItems((prev) =>
+      mergePlanIntoFormItems({
+        prevItems: prev,
+        dateStr: formDateRef.current,
+        monthlyPlan,
+        productionLogs: logsRef.current,
+        products,
+        removedProductIds: removedProductIdsRef.current,
+      })
+    );
+  }, [monthlyPlan, products]);
 
   const [formOfficialWorkersRO, setFormOfficialWorkersRO] = useState<Record<string, number>>(() =>
     extractGroupWorkerMaps(productionLogs, todayStr, "MLN", formShift).official
@@ -1477,38 +1553,28 @@ export function useAppLogic() {
   // Helper: leftover and net balance from day 1 -> day - 1 of current month
   const getPrevDayNetBalance = useCallback(
     (productId: string, dateStr: string): number => {
-      if (!dateStr) return 0;
-      const parts = dateStr.split("-");
-      if (parts.length < 3) return 0;
-      const ym = `${parts[0]}-${parts[1]}`;
-      const curDay = parseInt(parts[2], 10);
-      if (isNaN(curDay) || curDay <= 1) return 0;
-
-      let cumPlan = 0;
-      for (let d = 1; d < curDay; d++) {
-        cumPlan += getPlanQtyForProductDay(monthlyPlan, ym, productId, d, products);
-      }
-
-      let cumActual = 0;
-      productionLogs.forEach((l) => {
-        if (!l.date || !l.date.startsWith(ym)) return;
-        const logDay = parseInt(l.date.split("-")[2], 10);
-        if (isNaN(logDay) || logDay >= curDay) return;
-        if (isSameProduct(l.productId, productId, products)) {
-          cumActual += calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0;
-        }
-      });
-
-      return cumPlan - cumActual;
+      return computePrevDayNetBalanceFromState(
+        productId,
+        dateStr,
+        monthlyPlan,
+        productionLogs,
+        products
+      );
     },
     [monthlyPlan, productionLogs, products]
   );
 
   const getPrevDayLeftover = useCallback(
     (productId: string, dateStr: string): number => {
-      return Math.max(0, getPrevDayNetBalance(productId, dateStr));
+      return computePrevDayLeftoverFromState(
+        productId,
+        dateStr,
+        monthlyPlan,
+        productionLogs,
+        products
+      );
     },
-    [getPrevDayNetBalance]
+    [monthlyPlan, productionLogs, products]
   );
 
   const loadDateIntoForm = useCallback(
@@ -1516,20 +1582,18 @@ export function useAppLogic() {
       removedProductIdsRef.current.clear();
       setFormDate(newDate);
       const dayLogs = productionLogs.filter((l) => l.date === newDate && (!shift || l.shift === shift));
-      const ym = newDate.slice(0, 7);
-      const dayNum = parseInt(newDate.split("-")[2], 10);
+
+      setFormModelItems(
+        buildFormItemsFromLogsAndPlan({
+          dateStr: newDate,
+          shift,
+          productionLogs,
+          monthlyPlan,
+          products,
+        })
+      );
 
       if (dayLogs.length > 0) {
-        const items: FormModelItem[] = dayLogs.map((l, idx) => ({
-          id: l.id || `item-${newDate}-${idx}`,
-          productId: l.productId,
-          dailyPlan:
-            l.dailyPlan ?? getPlanQtyForProductDay(monthlyPlan, ym, l.productId, dayNum, products),
-          delayedWeeklyQty: l.delayedWeeklyQty,
-          hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
-        }));
-        setFormModelItems(deduplicateFormModelItems(items, products));
-
         const extraSlots: string[] = [];
         dayLogs.forEach((l) => {
           if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
@@ -1539,28 +1603,6 @@ export function useAppLogic() {
         });
         if (extraSlots.length > 0) {
           setFormSlots(deduplicateAndSortSlots([...EXCEL_STANDARD_SLOTS, ...extraSlots]));
-        }
-      } else {
-        const plannedItems: FormModelItem[] = [];
-        const ymPlan = monthlyPlan[ym] || {};
-        Object.entries(ymPlan).forEach(([prodId, dayMap]) => {
-          const dPlan = Number(dayMap?.[dayNum]) || 0;
-          if (dPlan > 0) {
-            const resolvedProd = findProductByIdOrCode(prodId, products);
-            plannedItems.push({
-              id: `plan-${newDate}-${resolvedProd?.id || prodId}`,
-              productId: resolvedProd?.id || prodId,
-              dailyPlan: dPlan,
-              hourlyActuals: {},
-            });
-          }
-        });
-        if (plannedItems.length > 0) {
-          setFormModelItems(deduplicateFormModelItems(plannedItems, products));
-        } else {
-          setFormModelItems([
-            { id: `empty-${newDate}-1`, productId: products[0]?.id || "mln-01", dailyPlan: 0, hourlyActuals: {} },
-          ]);
         }
       }
 
@@ -1705,11 +1747,14 @@ export function useAppLogic() {
       setFormMessage("⚠️ Chưa có Kế hoạch tháng cho tháng này.");
       return;
     }
+
+    removedProductIdsRef.current.clear();
     const existingKeys = new Set(
       formModelItems.map((it) => getCanonicalProductKey(it.productId, products))
     );
+    const uniqueProds = deduplicateProductDefinitions(products);
     const toAdd: FormModelItem[] = [];
-    products.forEach((p) => {
+    uniqueProds.forEach((p) => {
       if (filterDivision !== "ALL" && p.group !== filterDivision) return;
       const planVal = getPlanQtyForProductDay(monthlyPlan, ym, p.id, dayNum, products);
       const leftover = getPrevDayLeftover(p.id, formDate);
@@ -1717,7 +1762,6 @@ export function useAppLogic() {
       const key = getCanonicalProductKey(p.id, products);
       if (!existingKeys.has(key)) {
         existingKeys.add(key);
-        removedProductIdsRef.current.delete(p.id);
         toAdd.push({
           id: `sync-${ym}-${dayNum}-${p.id}`,
           productId: p.id,
@@ -1727,16 +1771,21 @@ export function useAppLogic() {
       }
     });
 
-    if (toAdd.length === 0) {
-      setFormMessage("✅ Tất cả model có kế hoạch trong ngày đã đầy đủ trong bảng!");
-      setTimeout(() => setFormMessage(""), 2500);
-      return;
-    }
-
-    setFormModelItems((prev) => deduplicateFormModelItems([...prev, ...toAdd], products));
-    setFormMessage(`✅ Đã bổ sung thêm ${toAdd.length} model từ KHSX Tháng vào bảng!`);
+    const syncedItems = mergePlanIntoFormItems({
+      prevItems: [...formModelItems, ...toAdd],
+      dateStr: formDate,
+      monthlyPlan,
+      productionLogs,
+      products,
+    });
+    setFormModelItems(syncedItems);
+    setFormMessage(
+      toAdd.length > 0
+        ? `✅ Đã bổ sung thêm ${toAdd.length} model và đồng bộ KHSX ngày từ KHSX Tháng!`
+        : "✅ Đã đồng bộ đủ tất cả model & KHSX ngày từ KHSX Tháng!"
+    );
     setTimeout(() => setFormMessage(""), 3000);
-  }, [formDate, monthlyPlan, formModelItems, products, filterDivision, getPrevDayLeftover]);
+  }, [formDate, monthlyPlan, formModelItems, productionLogs, products, filterDivision, getPrevDayLeftover]);
 
   // Helper phân loại RMA đồng nhất (gồm cả mã MLN mang tag RMA nếu có)
   const isProductRMA = useCallback((p?: ProductDefinition | null): boolean => {
@@ -2802,42 +2851,201 @@ export function useAppLogic() {
     XLSX.writeFile(wb, `KHSX_Thang_${currentYearMonth}.xlsx`);
   }, [products, monthlyPlan, currentYearMonth]);
 
+  const handleSaveMonthlyPlanToCloud = useCallback(async () => {
+    if (planAutoPushTimerRef.current) {
+      clearTimeout(planAutoPushTimerRef.current);
+      planAutoPushTimerRef.current = null;
+    }
+    const compacted = compactMonthlyPlan(prevPlanRef.current);
+    writeLS(LS_KEYS.MONTHLY_PLAN, compacted);
+
+    if (!isSupabaseConfigured) {
+      setSyncStatus("local");
+      showToastSuccess("Đã lưu KHSX Tháng vào bộ nhớ cục bộ (chưa kết nối Supabase).");
+      return;
+    }
+
+    setIsSavingPlanCloud(true);
+    setSyncStatus("syncing");
+    try {
+      await saveMonthlyPlan(compacted);
+      const nowIso = new Date().toISOString();
+      tableCursorsRef.current = { ...tableCursorsRef.current, plan: nowIso };
+      writeTableCursors(tableCursorsRef.current);
+
+      setDirtyState((prevDirty) => {
+        const remaining = prevDirty.sections.filter((s) => s !== "plan");
+        const nextDirty: DirtySyncState = { ...prevDirty, sections: remaining };
+        writeDirtyState(nextDirty);
+        setSyncStatus(remaining.length === 0 ? "synced" : "pending");
+        return nextDirty;
+      });
+
+      const nowLabel = new Date().toLocaleTimeString("vi-VN");
+      setLastSyncAt(nowLabel);
+      writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+      setSyncMessage(`Đã lưu & đẩy KHSX Tháng lên Supabase lúc ${nowLabel}`);
+      showToastSuccess(`Đã đồng bộ Kế hoạch sản xuất Tháng lên Supabase (${nowLabel})!`);
+    } catch (e: any) {
+      const friendly = formatSupabaseError(e, "Lỗi đồng bộ KHSX Tháng lên Supabase");
+      setSyncStatus("error");
+      setSyncMessage(friendly);
+      showToastError(friendly);
+    } finally {
+      setIsSavingPlanCloud(false);
+    }
+  }, [showToastSuccess, showToastError]);
+
   const handleMonthlyPlanUpload = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (!file) return;
       const reader = new FileReader();
-      reader.onload = (evt) => {
+      reader.onload = async (evt) => {
         try {
           const data = new Uint8Array(evt.target?.result as ArrayBuffer);
           const wb = XLSX.read(data, { type: "array" });
-          const sheet = wb.Sheets[wb.SheetNames[0]];
-          const json = XLSX.utils.sheet_to_json<Record<string, any>>(sheet);
-
-          setMonthlyPlan((prev) => {
-            const next = { ...prev };
-            if (!next[currentYearMonth]) next[currentYearMonth] = {};
-            json.forEach((row) => {
-              const codeVal = String(row["Mã SP"] || row["Mã hàng"] || row["Code"] || "").trim();
-              if (!codeVal) return;
-              const matched = products.find(
-                (p) =>
-                  p.code.toUpperCase() === codeVal.toUpperCase() ||
-                  getProductModelCode(p.name, p.code).toUpperCase() === codeVal.toUpperCase()
+          const targetSheetName =
+            wb.SheetNames.find((name) => {
+              const lower = name.toLowerCase();
+              return (
+                lower.includes("khsx") ||
+                lower.includes("kehoach") ||
+                lower.includes("plan") ||
+                lower.includes("monthly")
               );
-              if (!matched) return;
-              const dayMap: Record<number, number> = {};
-              for (let d = 1; d <= 31; d++) {
-                const v = row[`Ngày ${d}`] ?? row[String(d)] ?? row[`${d}`];
-                if (v !== undefined && v !== null && v !== "") {
-                  dayMap[d] = Math.max(0, Number(v) || 0);
-                }
+            }) || wb.SheetNames[0];
+          const sheet = wb.Sheets[targetSheetName];
+          const rows = readSheetSmart(sheet);
+
+          const importedMonths: Record<string, Record<string, Record<number, number>>> = {};
+          let matchedRows = 0;
+
+          rows.forEach((row) => {
+            const codeVal = String(
+              pickField(row, [
+                "Mã SP",
+                "Mã hàng",
+                "MÃ HÀNG",
+                "MaSP",
+                "MaHang",
+                "Mã sản phẩm",
+                "Model",
+                "Code",
+                "productId",
+                "product_id",
+                "code",
+              ]) || ""
+            ).trim();
+            if (!codeVal) return;
+
+            const matched = findProductByIdOrCode(codeVal, products);
+            if (!matched) return;
+
+            const ymRaw = String(
+              pickField(row, ["ym", "yearMonth", "Tháng", "Thang", "monthKey", "Kỳ"]) || ""
+            ).trim();
+            let rowYm = currentYearMonth;
+            if (/^\d{4}[\/\-]\d{1,2}/.test(ymRaw)) {
+              const m = ymRaw.match(/^(\d{4})[\/\-](\d{1,2})/);
+              if (m) rowYm = `${m[1]}-${m[2].padStart(2, "0")}`;
+            } else if (/^\d{1,2}[\/\-]\d{4}/.test(ymRaw)) {
+              const m = ymRaw.match(/^(\d{1,2})[\/\-](\d{4})/);
+              if (m) rowYm = `${m[2]}-${m[1].padStart(2, "0")}`;
+            } else if (/^\d{1,2}$/.test(ymRaw)) {
+              const mNum = parseInt(ymRaw, 10);
+              if (mNum >= 1 && mNum <= 12) {
+                rowYm = `${selectedYear}-${String(mNum).padStart(2, "0")}`;
               }
-              next[currentYearMonth][matched.id] = dayMap;
-            });
-            return next;
+            }
+
+            const dayMap: Record<number, number> = {};
+            for (const [k, v] of Object.entries(row)) {
+              const m = k.trim().match(/^(?:ngày\s*|ngay\s*|day\s*|n)?0?(\d{1,2})$/i);
+              if (!m) continue;
+              const dNum = parseInt(m[1], 10);
+              if (dNum < 1 || dNum > 31) continue;
+              const qNum = Math.max(0, Math.round(toNum(v, 0)));
+              if (qNum > 0) {
+                dayMap[dNum] = qNum;
+              }
+            }
+
+            if (!importedMonths[rowYm]) importedMonths[rowYm] = {};
+            importedMonths[rowYm][matched.id] = dayMap;
+            matchedRows += 1;
           });
-          showToastSuccess(`Đã import KHSX tháng ${currentYearMonth} từ Excel`);
+
+          if (matchedRows === 0) {
+            showToastError(
+              "Không nhận diện được mã hàng hoặc cột ngày (1–31) hợp lệ trong file Excel KHSX."
+            );
+            return;
+          }
+
+          const mergedPlanRaw: MonthlyPlanMap = { ...prevPlanRef.current };
+          Object.entries(importedMonths).forEach(([ymKey, prodMap]) => {
+            mergedPlanRaw[ymKey] = {
+              ...(mergedPlanRaw[ymKey] || {}),
+              ...prodMap,
+            };
+          });
+          const nextPlan = compactMonthlyPlan(mergedPlanRaw);
+
+          if (planAutoPushTimerRef.current) {
+            clearTimeout(planAutoPushTimerRef.current);
+            planAutoPushTimerRef.current = null;
+          }
+          planSkipAutoSyncRef.current = true;
+          removedProductIdsRef.current.clear();
+
+          prevPlanRef.current = nextPlan;
+          writeLS(LS_KEYS.MONTHLY_PLAN, nextPlan);
+          setMonthlyPlan(nextPlan);
+
+          if (!isSupabaseConfigured) {
+            markDirty("plan");
+            showToastSuccess(
+              `Đã import ${matchedRows} mã hàng KHSX tháng ${currentYearMonth} & tự động liên kết sang Nhật ký ca!`
+            );
+            return;
+          }
+
+          setIsSavingPlanCloud(true);
+          setSyncStatus("syncing");
+          try {
+            await saveMonthlyPlan(nextPlan);
+            const nowIso = new Date().toISOString();
+            tableCursorsRef.current = { ...tableCursorsRef.current, plan: nowIso };
+            writeTableCursors(tableCursorsRef.current);
+
+            setDirtyState((prevDirty) => {
+              const remaining = prevDirty.sections.filter((s) => s !== "plan");
+              const nextDirty: DirtySyncState = { ...prevDirty, sections: remaining };
+              writeDirtyState(nextDirty);
+              setSyncStatus(remaining.length === 0 ? "synced" : "pending");
+              return nextDirty;
+            });
+
+            const nowLabel = new Date().toLocaleTimeString("vi-VN");
+            setLastSyncAt(nowLabel);
+            writeLS(LS_KEYS.LAST_SYNC_AT, nowLabel);
+            setSyncMessage(`Đã import & đồng bộ KHSX (${matchedRows} mã hàng) lên Supabase lúc ${nowLabel}`);
+            showToastSuccess(
+              `Đã import ${matchedRows} mã hàng KHSX, tự link Nhật ký ca & đẩy lên Supabase!`
+            );
+          } catch (pushErr: any) {
+            markDirty("plan");
+            const friendly = formatSupabaseError(
+              pushErr,
+              "Đã import KHSX vào máy nhưng đẩy Supabase gặp lỗi"
+            );
+            setSyncStatus("error");
+            setSyncMessage(friendly);
+            showToastError(friendly);
+          } finally {
+            setIsSavingPlanCloud(false);
+          }
         } catch (err: any) {
           showToastError(err?.message || "Lỗi đọc file Excel KHSX");
         }
@@ -2845,7 +3053,7 @@ export function useAppLogic() {
       reader.readAsArrayBuffer(file);
       e.target.value = "";
     },
-    [currentYearMonth, products, showToastSuccess, showToastError]
+    [currentYearMonth, selectedYear, products, markDirty, showToastSuccess, showToastError]
   );
 
   // =========================================================================
@@ -4032,29 +4240,29 @@ export function useAppLogic() {
           logsRef.current = finalLogs;
           setProductionLogs(finalLogs);
           writeLS(LS_KEYS.LOGS, finalLogs);
+        }
 
-          // Đồng bộ lại form Ghi Nhật Ký Ca đang mở để hiển thị ngay dữ liệu vừa khôi phục
+        if (finalLogs || finalPlan || finalProducts) {
           const activeProds = finalProducts || productsRef.current;
           const activePlan = finalPlan || prevPlanRef.current;
+          const activeLogs = finalLogs || logsRef.current;
           const curDate = formDateRef.current;
           const curShift = formShiftRef.current;
-          const dayLogs = finalLogs.filter(
+          const dayLogs = activeLogs.filter(
             (l) => l.date === curDate && (!curShift || l.shift === curShift)
           );
-          if (dayLogs.length > 0) {
-            const ym = curDate.slice(0, 7);
-            const dayNum = parseInt(curDate.split("-")[2], 10);
-            const refreshedItems: FormModelItem[] = dayLogs.map((l, idx) => ({
-              id: l.id || `item-${curDate}-${idx}`,
-              productId: l.productId,
-              dailyPlan:
-                l.dailyPlan ??
-                getPlanQtyForProductDay(activePlan, ym, l.productId, dayNum, activeProds),
-              delayedWeeklyQty: l.delayedWeeklyQty,
-              hourlyActuals: canonicalizeHourlyActuals(l.hourlyActuals),
-            }));
-            setFormModelItems(deduplicateFormModelItems(refreshedItems, activeProds));
 
+          setFormModelItems(
+            buildFormItemsFromLogsAndPlan({
+              dateStr: curDate,
+              shift: curShift,
+              productionLogs: activeLogs,
+              monthlyPlan: activePlan,
+              products: activeProds,
+            })
+          );
+
+          if (finalLogs && dayLogs.length > 0) {
             const extraSlots: string[] = [];
             dayLogs.forEach((l) => {
               if (l.hourlyActuals) Object.keys(l.hourlyActuals).forEach((s) => extraSlots.push(s));
@@ -4067,19 +4275,21 @@ export function useAppLogic() {
             }
           }
 
-          const roMaps = extractGroupWorkerMaps(finalLogs, curDate, "MLN", curShift);
-          const rmaMaps = extractGroupWorkerMaps(finalLogs, curDate, "RMA", curShift);
-          const bgMaps = extractGroupWorkerMaps(finalLogs, curDate, "BG", curShift);
+          if (finalLogs) {
+            const roMaps = extractGroupWorkerMaps(activeLogs, curDate, "MLN", curShift);
+            const rmaMaps = extractGroupWorkerMaps(activeLogs, curDate, "RMA", curShift);
+            const bgMaps = extractGroupWorkerMaps(activeLogs, curDate, "BG", curShift);
 
-          setFormOfficialWorkersRO(roMaps.official);
-          setFormSeasonalWorkersRO(roMaps.seasonal);
-          setFormHourlyWorkersRO(roMaps.total);
-          setFormOfficialWorkersRMA(rmaMaps.official);
-          setFormSeasonalWorkersRMA(rmaMaps.seasonal);
-          setFormHourlyWorkersRMA(rmaMaps.total);
-          setFormOfficialWorkersBG(bgMaps.official);
-          setFormSeasonalWorkersBG(bgMaps.seasonal);
-          setFormHourlyWorkersBG(bgMaps.total);
+            setFormOfficialWorkersRO(roMaps.official);
+            setFormSeasonalWorkersRO(roMaps.seasonal);
+            setFormHourlyWorkersRO(roMaps.total);
+            setFormOfficialWorkersRMA(rmaMaps.official);
+            setFormSeasonalWorkersRMA(rmaMaps.seasonal);
+            setFormHourlyWorkersRMA(rmaMaps.total);
+            setFormOfficialWorkersBG(bgMaps.official);
+            setFormSeasonalWorkersBG(bgMaps.seasonal);
+            setFormHourlyWorkersBG(bgMaps.total);
+          }
         }
       } finally {
         setTimeout(() => {
@@ -4457,6 +4667,8 @@ export function useAppLogic() {
     setIsAddPlanModalOpen,
     handleExportMonthlyPlan,
     handleMonthlyPlanUpload,
+    handleSaveMonthlyPlanToCloud,
+    isSavingPlanCloud,
     monthlyPlan,
     currentYearMonth,
     handleClearMonthlyPlanRow,

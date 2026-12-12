@@ -1,4 +1,4 @@
-import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, deduplicateProductDefinitions } from "./appUtils";
+import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, deduplicateProductDefinitions, findMonthlyPlanEntryKey } from "./appUtils";
 import * as XLSX from "xlsx";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS } from "./data";
 import React, { useMemo } from 'react';
@@ -6,7 +6,7 @@ import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
 } from 'recharts';
 import {
-  TrendingUp, Users, Award, Calendar, Layers, ChevronRight, Database, PlusCircle, Clock, Sparkles, Info, CheckCircle, RotateCcw, Sliders, Flame, Droplet, FileText, FileCheck, Building, ArrowRight, Calculator, FileSpreadsheet, Trash2, Edit, Pencil, X, Upload, Download, Check, AlertCircle, Zap, DollarSign, Activity, Lock, Unlock, History, ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw
+  TrendingUp, Users, Award, Calendar, Layers, ChevronRight, Database, PlusCircle, Clock, Sparkles, Info, CheckCircle, RotateCcw, Sliders, Flame, Droplet, FileText, FileCheck, Building, ArrowRight, Calculator, FileSpreadsheet, Trash2, Edit, Pencil, X, Upload, Download, Check, AlertCircle, Zap, DollarSign, Activity, Lock, Unlock, History, ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw, Cloud, CloudOff
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 // Types might be needed, let's just use any for now or import from types
@@ -17,6 +17,10 @@ export const MonthlyPlanTab = ({
   setIsAddPlanModalOpen,
   handleExportMonthlyPlan,
   handleMonthlyPlanUpload,
+  handleSaveMonthlyPlanToCloud,
+  isSavingPlanCloud,
+  isSupabaseConfigured,
+  planDirty,
   products,
   monthlyPlan,
   currentYearMonth,
@@ -33,6 +37,19 @@ export const MonthlyPlanTab = ({
   monthlyPlanExecution
 }: any) => {
   const uniquePlanProducts = useMemo(() => deduplicateProductDefinitions(products), [products]);
+  const ymPlan = monthlyPlan?.[currentYearMonth];
+  const visiblePlanProducts = useMemo(() => {
+    return uniquePlanProducts
+      .filter((p) => {
+        if (filterDivision !== "ALL" && p.group !== filterDivision) return false;
+        const entryKey = findMonthlyPlanEntryKey(ymPlan, p.id, products);
+        return entryKey !== undefined;
+      })
+      .map((p) => ({
+        product: p,
+        entryKey: findMonthlyPlanEntryKey(ymPlan, p.id, products) || p.id,
+      }));
+  }, [uniquePlanProducts, filterDivision, ymPlan, products]);
 
   return (
     <motion.div
@@ -44,15 +61,60 @@ export const MonthlyPlanTab = ({
               className="space-y-6"
             >
               <div className="bg-slate-900/30 p-5 rounded-xl border border-slate-800/60 space-y-4 shadow-xl">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-white flex items-center gap-1.5 uppercase font-mono">
                       <Calendar className="w-5 h-5 text-emerald-400" />
                       Kế hoạch sản xuất Tháng
                     </h3>
-                    <p className="text-[11px] text-slate-400 mt-1">Cập nhật KHSX cho từng mã hàng theo ngày</p>
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Tự động liên kết sang Nhật ký ca &amp; đồng bộ lên Supabase khi nhập hoặc import Excel
+                    </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-[11px] font-mono border ${
+                        !isSupabaseConfigured
+                          ? "bg-slate-900 text-slate-400 border-slate-700"
+                          : isSavingPlanCloud
+                          ? "bg-sky-950/70 text-sky-300 border-sky-700/70"
+                          : planDirty
+                          ? "bg-amber-950/70 text-amber-300 border-amber-700/70"
+                          : "bg-emerald-950/70 text-emerald-300 border-emerald-800/70"
+                      }`}
+                    >
+                      {!isSupabaseConfigured ? (
+                        <>
+                          <CloudOff className="w-3.5 h-3.5" /> Offline (Local)
+                        </>
+                      ) : isSavingPlanCloud ? (
+                        <>
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" /> Đang lưu Supabase...
+                        </>
+                      ) : planDirty ? (
+                        <>
+                          <Cloud className="w-3.5 h-3.5" /> Chờ đẩy Supabase...
+                        </>
+                      ) : (
+                        <>
+                          <CheckCircle className="w-3.5 h-3.5" /> Đã đồng bộ Supabase
+                        </>
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleSaveMonthlyPlanToCloud}
+                      disabled={isSavingPlanCloud}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-sky-600 text-white hover:bg-sky-500 font-bold rounded transition text-xs shadow-sm cursor-pointer disabled:opacity-60"
+                      title="Đẩy ngay toàn bộ Kế hoạch sản xuất Tháng lên Supabase Cloud"
+                    >
+                      {isSavingPlanCloud ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="w-3.5 h-3.5" />
+                      )}
+                      {isSavingPlanCloud ? "Đang đẩy Cloud..." : "Lưu KHSX lên Supabase"}
+                    </button>
                     <button
                       onClick={() => {
                         setSelectedProductToAdd("");
@@ -93,14 +155,14 @@ export const MonthlyPlanTab = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/50">
-                      {uniquePlanProducts.filter(p => (monthlyPlan[currentYearMonth]?.[p.id]) !== undefined && (filterDivision === "ALL" || p.group === filterDivision)).length === 0 ? (
+                      {visiblePlanProducts.length === 0 ? (
                         <tr key="empty-monthly-plan">
                           <td colSpan={33} className="py-12 text-center text-slate-400 text-xs font-sans bg-slate-950">
                             Chưa có mã hàng nào trong Kế hoạch tháng. Hãy bấm <strong className="text-emerald-400">"Thêm Kế Hoạch"</strong> hoặc <strong className="text-emerald-400">"Import Excel"</strong> để bắt đầu.
                           </td>
                         </tr>
                       ) : (
-                        uniquePlanProducts.filter(p => (monthlyPlan[currentYearMonth]?.[p.id]) !== undefined && (filterDivision === "ALL" || p.group === filterDivision)).map(p => (
+                        visiblePlanProducts.map(({ product: p, entryKey }) => (
                           <tr key={p.id} className="hover:bg-slate-800/30 transition">
                             <td className="py-1.5 px-3 font-mono text-[11px] text-slate-300 border-r border-slate-800 sticky left-0 z-10 bg-slate-950 font-bold truncate min-w-[120px] w-[120px] max-w-[120px]" title={p.code}>
                               {p.code}
@@ -108,7 +170,7 @@ export const MonthlyPlanTab = ({
                             <td className="py-1.5 px-2 border-r border-slate-800 sticky left-[120px] z-10 bg-slate-950 min-w-[60px] w-[60px]">
                               <div className="flex items-center justify-center">
                                 <button
-                                  onClick={() => handleClearMonthlyPlanRow(p.id)}
+                                  onClick={() => handleClearMonthlyPlanRow(entryKey)}
                                   className="p-1 hover:bg-rose-900/50 rounded text-slate-500 hover:text-rose-400 transition"
                                   title="Xóa toàn bộ hàng"
                                 >
@@ -121,17 +183,17 @@ export const MonthlyPlanTab = ({
                                 <input
                                   type="number"
                                   min="0"
-                                  value={(monthlyPlan[currentYearMonth]?.[p.id]?.[day]) !== undefined ? monthlyPlan[currentYearMonth]?.[p.id]?.[day] : ""}
+                                  value={(monthlyPlan[currentYearMonth]?.[entryKey]?.[day]) !== undefined ? monthlyPlan[currentYearMonth]?.[entryKey]?.[day] : ""}
                                   onChange={(e) => {
                                     const valStr = e.target.value;
-                                    setMonthlyPlan(prev => {
+                                    setMonthlyPlan((prev: any) => {
                                       const next = { ...prev };
-                                      if (!next[currentYearMonth]) next[currentYearMonth] = {};
-                                      if (!next[currentYearMonth][p.id]) next[currentYearMonth][p.id] = {};
+                                      next[currentYearMonth] = { ...(next[currentYearMonth] || {}) };
+                                      next[currentYearMonth][entryKey] = { ...(next[currentYearMonth][entryKey] || {}) };
                                       if (valStr === "") {
-                                          delete next[currentYearMonth][p.id][day];
+                                          delete next[currentYearMonth][entryKey][day];
                                       } else {
-                                          next[currentYearMonth][p.id][day] = parseInt(valStr) || 0;
+                                          next[currentYearMonth][entryKey][day] = Math.max(0, parseInt(valStr, 10) || 0);
                                       }
                                       return next;
                                     });

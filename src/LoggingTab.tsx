@@ -1,4 +1,4 @@
-import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots, getSlotEffectiveWorkers } from "./appUtils";
+import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, findProductByIdOrCode, getPlanQtyForProductDay, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots, getSlotEffectiveWorkers } from "./appUtils";
 import * as XLSX from "xlsx";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS } from "./data";
 import React, { useMemo, useState } from 'react';
@@ -143,9 +143,9 @@ export const LoggingTab = ({
     const dayNum = parseInt(parts[2], 10);
     if (isNaN(dayNum) || !monthlyPlan[ym]) return [];
 
-    return products.filter((p: any) => {
+    return deduplicateProductDefinitions(products).filter((p: any) => {
       if (filterDivision !== "ALL" && p.group !== filterDivision) return false;
-      const planVal = (monthlyPlan[ym]?.[p.id]?.[dayNum]) || 0;
+      const planVal = getPlanQtyForProductDay(monthlyPlan, ym, p.id, dayNum, products);
       const leftover = (getPrevDayLeftover ? getPrevDayLeftover(p.id, formDate) : 0) || 0;
       if (planVal <= 0 && leftover <= 0) return false;
       // Kiểm tra xem đã có trong bảng chưa qua Set O(1)
@@ -158,7 +158,7 @@ export const LoggingTab = ({
     return (activeFormModelItems || [])
       .filter((item: any) => {
         if (filterDivision === "ALL") return true;
-        const p = (products || []).find((x: any) => x.id === item.productId);
+        const p: any = findProductByIdOrCode(item.productId, products);
         return p && p.group === filterDivision;
       })
       .reduce((sum: number, item: any) => {
@@ -238,7 +238,13 @@ export const LoggingTab = ({
                         <p className="text-amber-300/90 mt-0.5 font-mono text-[11px]">
                           {missingPlannedModels.map((p: any) => {
                             const pCode = getProductModelCode(p.name);
-                            const pVal = monthlyPlan?.[`${formDate.split("-")[0]}-${formDate.split("-")[1]}`]?.[p.id]?.[parseInt(formDate.split("-")[2])] || 0;
+                            const pVal = getPlanQtyForProductDay(
+                              monthlyPlan,
+                              `${formDate.split("-")[0]}-${formDate.split("-")[1]}`,
+                              p.id,
+                              parseInt(formDate.split("-")[2], 10),
+                              products
+                            );
                             return `${pCode} (KHSX: ${pVal} cái)`;
                           }).join(", ")}
                         </p>
@@ -474,12 +480,12 @@ export const LoggingTab = ({
                           {activeFormModelItems
                             .filter((item) => {
                               if (filterDivision === "ALL") return true;
-                              const p = products.find((x) => x.id === item.productId);
+                              const p: any = findProductByIdOrCode(item.productId, products);
                               if (!p) return true;
                               return p.group === filterDivision;
                             })
                             .map((item, idx) => {
-                              const prodDef = products.find((p) => p.id === item.productId) || products[0];
+                              const prodDef: any = findProductByIdOrCode(item.productId, products) || products[0];
                               if (!prodDef) return null;
                               // Tính chính xác tổng sản lượng thực tế theo danh sách khung giờ hợp lệ
                               const modelActual = formSlots.length > 0
@@ -491,12 +497,9 @@ export const LoggingTab = ({
                                   ? Number(item.delayedWeeklyQty) || 0
                                   : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate) || 0) : 0)
                               );
-                              const netPastBalance = (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-                                ? Number(item.delayedWeeklyQty) || 0
-                                : (getPrevDayNetBalance ? (getPrevDayNetBalance(item.productId, formDate) || 0) : 0);
-                              const dailyTarget = (item.dailyPlan || 0);
-                              const effectivePlanBeforeToday = netPastBalance + dailyTarget;
-                              const hasPlanOrDelay = (effectivePlanBeforeToday > 0) || (delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0);
+                              const dailyTarget = Number(item.dailyPlan) || 0;
+                              const effectivePlanBeforeToday = delayedWeekly + dailyTarget;
+                              const hasPlanOrDelay = delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0;
                               const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
 
                               return (
@@ -704,14 +707,14 @@ export const LoggingTab = ({
                               {displayTotalActualQty > 0 ? displayTotalActualQty : "-"}
                             </td>
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-sky-600 dark:text-sky-400 min-w-[50px] w-[50px]" title="Tổng còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
-                              {(displayTotalDelayedQty > 0 || displayTotalPlanQty > 0) ? displayTotalRemainingQty : "-"}
+                              {(displayTotalDelayedQty > 0 || displayTotalPlanQty > 0 || displayTotalActualQty > 0) ? displayTotalRemainingQty : "-"}
                             </td>
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 min-w-[44px] w-[44px]">
                               -
                             </td>
                             {formSlots.map(slot => {
                               const sum = activeFormModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId) || products[0]).group === filterDivision)
+                                .filter(item => filterDivision === "ALL" || (findProductByIdOrCode(item.productId, products) || products[0]).group === filterDivision)
                                 .reduce((acc, item) => acc + (item.hourlyActuals[slot] || 0), 0);
                               return <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 min-w-[45px] w-[45px] text-center font-bold">{sum || 0}</td>
                             })}
@@ -728,9 +731,9 @@ export const LoggingTab = ({
                             {formSlots.map(slot => {
                               let sumEq = 0;
                               activeFormModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId) || products[0]).group === filterDivision)
+                                .filter(item => filterDivision === "ALL" || (findProductByIdOrCode(item.productId, products) || products[0]).group === filterDivision)
                                 .forEach(item => {
-                                const p = products.find(x => x.id === item.productId) || products[0];
+                                const p = findProductByIdOrCode(item.productId, products) || products[0];
                                 const factor = Number(p?.factor) || 1;
                                 sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * factor);
                               });
@@ -749,8 +752,8 @@ export const LoggingTab = ({
                               <td colSpan={5} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
                               {formSlots.map(slot => {
                                 let sumEq = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                activeFormModelItems.forEach(item => {
+                                  const p = findProductByIdOrCode(item.productId, products) || products[0];
                                   const isRMA = p.group === "RMA" || (p.group === "MLN" && (p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma")));
                                   if (p.group === "MLN" && !isRMA) {
                                     sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
