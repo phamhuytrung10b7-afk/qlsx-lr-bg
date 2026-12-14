@@ -54,6 +54,7 @@ import {
   computePrevDayLeftoverFromState,
   buildFormItemsFromLogsAndPlan,
   mergePlanIntoFormItems,
+  computeWeeklyReportData,
 } from "./appUtils";
 import { isSupabaseConfigured, initRuntimeSupabaseConfig } from "./supabaseClient";
 import {
@@ -1950,14 +1951,15 @@ export function useAppLogic() {
       if (filterDivision !== "ALL" && p.group !== filterDivision) return;
       const mActual = formSlots.reduce((s, slot) => s + getModelSlotActual(item.hourlyActuals, slot), 0);
       const mPlan = Number(item.dailyPlan) || 0;
-      const delayed =
+      // Dương (+) = nợ/trễ KH; Âm (-) = đã chạy trước KH từ các ngày trước
+      const priorCarry =
         item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null
           ? Number(item.delayedWeeklyQty) || 0
-          : getPrevDayLeftover(item.productId, formDate);
-      const effectivePlan = Math.max(0, delayed) + mPlan;
+          : getPrevDayNetBalance(item.productId, formDate);
+      const effectivePlan = priorCarry + mPlan;
       actual += mActual;
       plan += mPlan;
-      if (effectivePlan > 0 || mActual > 0) {
+      if (priorCarry !== 0 || mPlan > 0 || mActual > 0) {
         rem += Math.max(0, effectivePlan - mActual);
       }
       const factor = resolveLogEquivalentFactor({ productId: p.id, productName: p.name, equivalentFactor: p.factor }, products);
@@ -1969,7 +1971,7 @@ export function useAppLogic() {
       displayTotalRemainingQty: rem,
       displayTotalEqQty: eq,
     };
-  }, [formModelItems, products, filterDivision, formSlots, getPrevDayLeftover, formDate]);
+  }, [formModelItems, products, filterDivision, formSlots, getPrevDayNetBalance, formDate]);
 
   // Form hourly productivity chart data
   const formHourlyChartData = useMemo(() => {
@@ -2756,9 +2758,19 @@ export function useAppLogic() {
     const rows = uniqueProds
       .map((product) => {
         let planQty = 0;
+        let actualQty = 0;
+        let priorPlanQty = 0;
+        let priorActualQty = 0;
+
         if (executionFilterType === "MONTH") {
           for (let d = 1; d <= 31; d++) {
             planQty += getPlanQtyForProductDay(monthlyPlan, currentYearMonth, product.id, d, products);
+          }
+          for (let m = 1; m < selectedMonth; m++) {
+            const pYm = `${selectedYear}-${String(m).padStart(2, "0")}`;
+            for (let d = 1; d <= 31; d++) {
+              priorPlanQty += getPlanQtyForProductDay(monthlyPlan, pYm, product.id, d, products);
+            }
           }
         } else if (executionFilterType === "DAY") {
           planQty = getPlanQtyForProductDay(
@@ -2768,25 +2780,56 @@ export function useAppLogic() {
             executionFilterDay,
             products
           );
+          for (let d = 1; d < executionFilterDay; d++) {
+            priorPlanQty += getPlanQtyForProductDay(monthlyPlan, currentYearMonth, product.id, d, products);
+          }
         } else if (executionFilterType === "WEEK" && selectedWeekObj) {
           selectedWeekObj.days.forEach((d) => {
             const dYm = d.dateStr.slice(0, 7);
             planQty += getPlanQtyForProductDay(monthlyPlan, dYm, product.id, d.dayNum, products);
           });
+          yearWeeks
+            .filter((w) => w.id < selectedWeekObj.id)
+            .forEach((w) => {
+              w.days.forEach((d) => {
+                const dYm = d.dateStr.slice(0, 7);
+                priorPlanQty += getPlanQtyForProductDay(monthlyPlan, dYm, product.id, d.dayNum, products);
+              });
+            });
         }
 
-        let actualQty = 0;
+        const yearPrefix = `${selectedYear}-`;
         productionLogs.forEach((l) => {
-          if (!isSameProduct(l.productId, product.id, products)) return;
+          if (!l.date || !isSameProduct(l.productId, product.id, products)) return;
           const logActual = calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0;
           if (executionFilterType === "MONTH") {
-            if (l.date?.startsWith(currentYearMonth)) actualQty += logActual;
+            if (l.date.startsWith(currentYearMonth)) {
+              actualQty += logActual;
+            } else if (l.date.startsWith(yearPrefix)) {
+              const logMonth = parseInt(l.date.split("-")[1], 10);
+              if (!isNaN(logMonth) && logMonth < selectedMonth) {
+                priorActualQty += logActual;
+              }
+            }
           } else if (executionFilterType === "DAY") {
             const targetDate = `${currentYearMonth}-${String(executionFilterDay).padStart(2, "0")}`;
-            if (l.date === targetDate) actualQty += logActual;
+            if (l.date === targetDate) {
+              actualQty += logActual;
+            } else if (l.date.startsWith(currentYearMonth)) {
+              const logDay = parseInt(l.date.split("-")[2], 10);
+              if (!isNaN(logDay) && logDay < executionFilterDay) {
+                priorActualQty += logActual;
+              }
+            }
           } else if (executionFilterType === "WEEK" && selectedWeekObj) {
             if (selectedWeekObj.days.some((d) => d.dateStr === l.date)) {
               actualQty += logActual;
+            } else if (
+              l.date.startsWith(yearPrefix) &&
+              selectedWeekObj.days[0] &&
+              l.date < selectedWeekObj.days[0].dateStr
+            ) {
+              priorActualQty += logActual;
             }
           }
         });
@@ -2798,8 +2841,18 @@ export function useAppLogic() {
         const planEqQty = Math.round(planQty * factor);
         const actualEqQty = Math.round(actualQty * factor);
         const diffQty = actualQty - planQty;
+        const priorDiffQty = priorActualQty - priorPlanQty;
+        const cumPlanQty = priorPlanQty + planQty;
+        const cumActualQty = priorActualQty + actualQty;
+        const cumDiffQty = cumActualQty - cumPlanQty;
         const progressPercent =
           planQty > 0 ? Number(((actualQty / planQty) * 100).toFixed(1)) : actualQty > 0 ? 100 : 0;
+        const cumProgressPercent =
+          cumPlanQty > 0
+            ? Number(((cumActualQty / cumPlanQty) * 100).toFixed(1))
+            : cumActualQty > 0
+            ? 100
+            : 0;
 
         const hasKeyInPlan =
           ymPlan[product.id] !== undefined ||
@@ -2812,17 +2865,23 @@ export function useAppLogic() {
           actualQty,
           actualEqQty,
           diffQty,
+          priorDiffQty,
+          cumPlanQty,
+          cumActualQty,
+          cumDiffQty,
           progressPercent,
+          cumProgressPercent,
           hasKeyInPlan,
         };
       })
-      .filter((r) => r.planQty > 0 || r.actualQty > 0 || r.hasKeyInPlan);
+      .filter((r) => r.planQty > 0 || r.actualQty > 0 || r.priorDiffQty !== 0 || r.hasKeyInPlan);
 
     return rows;
   }, [
     monthlyPlan,
     currentYearMonth,
     selectedYear,
+    selectedMonth,
     executionFilterWeek,
     executionFilterType,
     executionFilterDay,
@@ -3647,92 +3706,14 @@ export function useAppLogic() {
   });
 
   const weeklyReportData = useMemo(() => {
-    const weeks = getStandardYearWeeks(selectedYear);
-    const weekObj = weeks.find((w) => w.id === selectedReportWeek) || weeks[0];
-    const days = weekObj?.days || [];
-
-    const filteredProds = deduplicateProductDefinitions(products).filter(
-      (p) => filterDivision === "ALL" || p.group === filterDivision
-    );
-
-    const rows = filteredProds
-      .map((product) => {
-        let totalPlan = 0;
-        let totalActual = 0;
-        const dayData = days.map((day) => {
-          const ym = day.dateStr.slice(0, 7);
-          const plan = getPlanQtyForProductDay(monthlyPlan, ym, product.id, day.dayNum, products);
-          const actual = productionLogs
-            .filter((l) => l.date === day.dateStr && isSameProduct(l.productId, product.id, products))
-            .reduce(
-              (s, l) => s + (calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0),
-              0
-            );
-          totalPlan += plan;
-          totalActual += actual;
-          return { plan, actual };
-        });
-
-        return {
-          product,
-          dayData,
-          totalPlan,
-          totalActual,
-          diff: totalActual - totalPlan,
-        };
-      })
-      .filter((r) => r.totalPlan > 0 || r.totalActual > 0);
-
-    const dayTotals = days.map((day, idx) => {
-      let plan = 0;
-      let actual = 0;
-      let planEq = 0;
-      let actualEq = 0;
-      rows.forEach((r) => {
-        const d = r.dayData[idx];
-        const factor = resolveLogEquivalentFactor(
-          { productId: r.product.id, productName: r.product.name, equivalentFactor: r.product.factor },
-          products
-        );
-        plan += d.plan;
-        actual += d.actual;
-        planEq += d.plan * factor;
-        actualEq += d.actual * factor;
-      });
-      const dayLogs = productionLogs.filter(
-        (l) =>
-          l.date === day.dateStr &&
-          (filterDivision === "ALL" || l.productGroup === filterDivision)
-      );
-      const workersCount = dayLogs.reduce((s, l) => s + (Number(l.workersCount) || 0), 0);
-      return {
-        plan,
-        actual,
-        planEq,
-        actualEq,
-        workers: Number(workersCount.toFixed(2)),
-      };
+    return computeWeeklyReportData({
+      selectedYear,
+      selectedReportWeek,
+      products,
+      filterDivision,
+      monthlyPlan,
+      productionLogs,
     });
-
-    const grandTotal = dayTotals.reduce(
-      (acc, d) => ({
-        plan: acc.plan + d.plan,
-        actual: acc.actual + d.actual,
-        planEq: acc.planEq + d.planEq,
-        actualEq: acc.actualEq + d.actualEq,
-        workers: Number((acc.workers + d.workers).toFixed(2)),
-      }),
-      { plan: 0, actual: 0, planEq: 0, actualEq: 0, workers: 0 }
-    );
-
-    return {
-      weekObj,
-      rows,
-      dayTotals,
-      grandTotal,
-      cumulativePlanEq: grandTotal.planEq,
-      cumulativeActualEq: grandTotal.actualEq,
-    };
   }, [selectedYear, selectedReportWeek, products, filterDivision, monthlyPlan, productionLogs]);
 
   const handleExportWeeklyExcel = useCallback(() => {
@@ -3742,14 +3723,16 @@ export function useAppLogic() {
         "Mã SP": r.product.code,
         "Tên Sản Phẩm": r.product.name,
         "Hệ số QĐ": r.product.factor,
+        "Nợ/Dư Tuần Trước": r.priorDiff,
       };
       weeklyReportData.weekObj?.days.forEach((d, idx) => {
         rec[`KH ${d.dayNum}/${d.monthNum}`] = r.dayData[idx].plan;
         rec[`TT ${d.dayNum}/${d.monthNum}`] = r.dayData[idx].actual;
       });
-      rec["Tổng KH"] = r.totalPlan;
-      rec["Tổng TT"] = r.totalActual;
-      rec["Chênh Lệch"] = r.diff;
+      rec["KHSX Tuần"] = r.totalPlan;
+      rec["Tổng TT Tuần"] = r.totalActual;
+      rec["Chênh Lệch Tuần"] = r.weeklyDiff;
+      rec["Chênh Lệch Lũy Kế"] = r.diff;
       return rec;
     });
     const ws = XLSX.utils.json_to_sheet(rows);

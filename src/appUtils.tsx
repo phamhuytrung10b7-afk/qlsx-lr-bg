@@ -690,6 +690,7 @@ export function computePrevDayNetBalanceFromState(
   productionLogs: Array<{
     date?: string;
     productId?: string;
+    dailyPlan?: number;
     actualUnits?: number;
     hourlyActuals?: Record<string, number>;
   }>,
@@ -702,9 +703,20 @@ export function computePrevDayNetBalanceFromState(
   const curDay = parseInt(parts[2], 10);
   if (isNaN(curDay) || curDay <= 1) return 0;
 
+  const hasMonthlyPlanEntry = Boolean(findMonthlyPlanEntryKey(monthlyPlan?.[ym], productId, prodList));
+
   let cumPlan = 0;
   for (let d = 1; d < curDay; d++) {
-    cumPlan += getPlanQtyForProductDay(monthlyPlan, ym, productId, d, prodList);
+    const mPlan = getPlanQtyForProductDay(monthlyPlan, ym, productId, d, prodList);
+    if (hasMonthlyPlanEntry || mPlan > 0) {
+      cumPlan += mPlan;
+    } else {
+      const targetDate = `${ym}-${String(d).padStart(2, "0")}`;
+      const logPlan = (productionLogs || [])
+        .filter((l) => l.date === targetDate && isSameProduct(l.productId, productId, prodList))
+        .reduce((s, l) => s + (Number(l.dailyPlan) || 0), 0);
+      cumPlan += logPlan;
+    }
   }
 
   let cumActual = 0;
@@ -717,6 +729,7 @@ export function computePrevDayNetBalanceFromState(
     }
   });
 
+  // Dương (+) = Trễ/nợ KH từ các ngày trước; Âm (-) = Đã chạy trước KH từ các ngày trước
   return cumPlan - cumActual;
 }
 
@@ -983,6 +996,194 @@ export function mergePlanIntoFormItems(params: {
   return areFormModelItemsEquivalent(prevItems, deduped) ? prevItems : deduped;
 }
 
+export function computeWeeklyReportData(params: {
+  selectedYear: number;
+  selectedReportWeek: number;
+  products: any[];
+  filterDivision: string;
+  monthlyPlan: Record<string, Record<string, Record<number, number>>> | undefined;
+  productionLogs: Array<{
+    date?: string;
+    productId?: string;
+    productGroup?: string;
+    dailyPlan?: number;
+    actualUnits?: number;
+    workersCount?: number;
+    hourlyActuals?: Record<string, number>;
+  }>;
+}) {
+  const { selectedYear, selectedReportWeek, products, filterDivision, monthlyPlan, productionLogs } = params;
+  const weeks = getStandardYearWeeks(selectedYear);
+  const weekObj = weeks.find((w) => w.id === selectedReportWeek) || weeks[0];
+  const days = weekObj?.days || [];
+  const priorDays = weeks.filter((w) => w.id < (weekObj?.id || 1)).flatMap((w) => w.days);
+
+  const filteredProds = deduplicateProductDefinitions(products || []).filter(
+    (p: any) => filterDivision === "ALL" || p.group === filterDivision
+  );
+
+  // Lập chỉ mục nhật ký theo ngày O(N) để tránh lặp lồng nhau qua nhiều tuần
+  const logsByDate = new Map<string, typeof productionLogs>();
+  (productionLogs || []).forEach((l) => {
+    if (!l?.date) return;
+    let arr = logsByDate.get(l.date);
+    if (!arr) {
+      arr = [];
+      logsByDate.set(l.date, arr);
+    }
+    arr.push(l);
+  });
+
+  const getProductActualOnDate = (dateStr: string, productId: string): number => {
+    const dayLogs = logsByDate.get(dateStr);
+    if (!dayLogs || dayLogs.length === 0) return 0;
+    let sum = 0;
+    for (const l of dayLogs) {
+      if (isSameProduct(l.productId, productId, products)) {
+        sum += calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0;
+      }
+    }
+    return sum;
+  };
+
+  const getProductPlanOnDate = (dateStr: string, dayNum: number, productId: string): number => {
+    const ym = dateStr.slice(0, 7);
+    const hasEntry = Boolean(findMonthlyPlanEntryKey(monthlyPlan?.[ym], productId, products));
+    const mPlan = getPlanQtyForProductDay(monthlyPlan, ym, productId, dayNum, products);
+    if (hasEntry || mPlan > 0) return mPlan;
+    const dayLogs = logsByDate.get(dateStr);
+    if (!dayLogs || dayLogs.length === 0) return 0;
+    let sum = 0;
+    for (const l of dayLogs) {
+      if (isSameProduct(l.productId, productId, products)) {
+        sum += Number(l.dailyPlan) || 0;
+      }
+    }
+    return sum;
+  };
+
+  const rows = filteredProds
+    .map((product: any) => {
+      let priorPlan = 0;
+      let priorActual = 0;
+      for (const pDay of priorDays) {
+        priorPlan += getProductPlanOnDate(pDay.dateStr, pDay.dayNum, product.id);
+        priorActual += getProductActualOnDate(pDay.dateStr, product.id);
+      }
+      // Âm (-) = tuần trước đang nợ (VD: (100)); Dương (+) = tuần trước đang dư/chạy vượt
+      const priorDiff = priorActual - priorPlan;
+
+      let totalPlan = 0;
+      let totalActual = 0;
+      const dayData = days.map((day) => {
+        const plan = getProductPlanOnDate(day.dateStr, day.dayNum, product.id);
+        const actual = getProductActualOnDate(day.dateStr, product.id);
+        totalPlan += plan;
+        totalActual += actual;
+        return { plan, actual };
+      });
+
+      const weeklyDiff = totalActual - totalPlan;
+      const diff = priorDiff + weeklyDiff;
+
+      return {
+        product,
+        dayData,
+        priorPlan,
+        priorActual,
+        priorDiff,
+        totalPlan,
+        totalActual,
+        weeklyDiff,
+        diff,
+      };
+    })
+    .filter((r) => r.totalPlan > 0 || r.totalActual > 0 || r.priorDiff !== 0);
+
+  const dayTotals = days.map((day, idx) => {
+    let plan = 0;
+    let actual = 0;
+    let planEq = 0;
+    let actualEq = 0;
+    rows.forEach((r) => {
+      const d = r.dayData[idx];
+      const factor = resolveLogEquivalentFactor(
+        { productId: r.product.id, productName: r.product.name, equivalentFactor: r.product.factor },
+        products
+      );
+      plan += d.plan;
+      actual += d.actual;
+      planEq += d.plan * factor;
+      actualEq += d.actual * factor;
+    });
+    const dayLogs = (logsByDate.get(day.dateStr) || []).filter(
+      (l) => filterDivision === "ALL" || l.productGroup === filterDivision
+    );
+    const workersCount = dayLogs.reduce((s, l) => s + (Number(l.workersCount) || 0), 0);
+    return {
+      plan,
+      actual,
+      planEq,
+      actualEq,
+      workers: Number(workersCount.toFixed(2)),
+    };
+  });
+
+  let priorPlan = 0;
+  let priorActual = 0;
+  let priorPlanEq = 0;
+  let priorActualEq = 0;
+  rows.forEach((r) => {
+    const factor = resolveLogEquivalentFactor(
+      { productId: r.product.id, productName: r.product.name, equivalentFactor: r.product.factor },
+      products
+    );
+    priorPlan += r.priorPlan;
+    priorActual += r.priorActual;
+    priorPlanEq += r.priorPlan * factor;
+    priorActualEq += r.priorActual * factor;
+  });
+
+  const weekTotals = dayTotals.reduce(
+    (acc, d) => ({
+      plan: acc.plan + d.plan,
+      actual: acc.actual + d.actual,
+      planEq: acc.planEq + d.planEq,
+      actualEq: acc.actualEq + d.actualEq,
+      workers: Number((acc.workers + d.workers).toFixed(2)),
+    }),
+    { plan: 0, actual: 0, planEq: 0, actualEq: 0, workers: 0 }
+  );
+
+  const priorDiff = priorActual - priorPlan;
+  const priorDiffEq = Number((priorActualEq - priorPlanEq).toFixed(2));
+  const cumulativePlanEq = Number((priorPlanEq + weekTotals.planEq).toFixed(2));
+  const cumulativeActualEq = Number((priorActualEq + weekTotals.actualEq).toFixed(2));
+
+  const grandTotal = {
+    ...weekTotals,
+    priorPlan,
+    priorActual,
+    priorDiff,
+    priorPlanEq: Number(priorPlanEq.toFixed(2)),
+    priorActualEq: Number(priorActualEq.toFixed(2)),
+    priorDiffEq,
+    weeklyDiff: weekTotals.actual - weekTotals.plan,
+    weeklyDiffEq: Number((weekTotals.actualEq - weekTotals.planEq).toFixed(2)),
+    cumulativeDiff: priorDiff + (weekTotals.actual - weekTotals.plan),
+    cumulativeDiffEq: Number((cumulativeActualEq - cumulativePlanEq).toFixed(2)),
+  };
+
+  return {
+    weekObj,
+    rows,
+    dayTotals,
+    grandTotal,
+    cumulativePlanEq,
+    cumulativeActualEq,
+  };
+}
+
 export const DigitalClock = () => {
   const [time, setTime] = useState(new Date().toLocaleTimeString("vi-VN", { hour12: false }));
   useEffect(() => {
@@ -993,4 +1194,5 @@ export const DigitalClock = () => {
   }, []);
   return <span className="text-rose-500 font-bold ml-1">{time}</span>;
 };
+
 

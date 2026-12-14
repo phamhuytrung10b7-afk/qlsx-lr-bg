@@ -162,15 +162,15 @@ export const LoggingTab = ({
         return p && p.group === filterDivision;
       })
       .reduce((sum: number, item: any) => {
-        const delayed = Math.max(
-          0,
-          (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
+        const priorCarry =
+          item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null
             ? Number(item.delayedWeeklyQty) || 0
-            : (getPrevDayLeftover ? getPrevDayLeftover(item.productId, formDate) || 0 : 0)
-        );
-        return sum + delayed;
+            : getPrevDayNetBalance
+            ? getPrevDayNetBalance(item.productId, formDate) || 0
+            : 0;
+        return sum + priorCarry;
       }, 0);
-  }, [activeFormModelItems, filterDivision, products, getPrevDayLeftover, formDate]);
+  }, [activeFormModelItems, filterDivision, products, getPrevDayNetBalance, formDate]);
 
   return (
     <motion.div
@@ -432,8 +432,8 @@ export const LoggingTab = ({
                             <th rowSpan={2} className="py-1 px-1.5 text-left sticky left-0 !bg-yellow-400 z-20 min-w-[130px] w-[130px] border-r border-yellow-500 shadow-sm">
                               Model
                             </th>
-                            <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[58px] w-[58px] leading-tight" title="Số lượng trễ kế hoạch: Cộng dồn kế hoạch chưa hoàn thành trong tháng từ ngày 1 đến hết ngày hôm trước">
-                              Số lượng<br/>trễ KH
+                            <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[58px] w-[58px] leading-tight" title="Lũy kế đến hết hôm trước trong tháng: Dương (+) = Trễ/nợ KH cần bù; Âm (-) = Đã chạy trước KH (tự động trừ vào KHSX hôm nay)">
+                              Trễ /<br/>Trước KH
                             </th>
                             <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[56px] w-[56px] leading-tight">
                               Khsx<br/>Ngày
@@ -441,7 +441,7 @@ export const LoggingTab = ({
                             <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[50px] w-[50px] leading-tight">
                               Thực<br/>Hiện
                             </th>
-                            <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[50px] w-[50px] leading-tight" title="Còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
+                            <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[50px] w-[50px] leading-tight" title="Còn lại = max(0, Trễ/Trước KH + KHSX Ngày - Thực Hiện)">
                               Còn<br/>Lại
                             </th>
                             <th rowSpan={2} className="py-1 px-0.5 text-center !bg-yellow-400 border-r border-yellow-500 min-w-[44px] w-[44px] leading-tight">
@@ -491,15 +491,15 @@ export const LoggingTab = ({
                               const modelActual = formSlots.length > 0
                                 ? formSlots.reduce((sum: number, slot: string) => sum + getModelSlotActual(item.hourlyActuals, slot), 0)
                                 : calculateModelTotalActual(item.hourlyActuals);
-                              const delayedWeekly = Math.max(
-                                0,
-                                (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
+                              const priorCarry =
+                                item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null
                                   ? Number(item.delayedWeeklyQty) || 0
-                                  : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate) || 0) : 0)
-                              );
+                                  : getPrevDayNetBalance
+                                  ? getPrevDayNetBalance(item.productId, formDate) || 0
+                                  : 0;
                               const dailyTarget = Number(item.dailyPlan) || 0;
-                              const effectivePlanBeforeToday = delayedWeekly + dailyTarget;
-                              const hasPlanOrDelay = delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0;
+                              const effectivePlanBeforeToday = priorCarry + dailyTarget;
+                              const hasPlanOrDelay = priorCarry !== 0 || dailyTarget > 0 || modelActual > 0;
                               const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
 
                               return (
@@ -530,20 +530,41 @@ export const LoggingTab = ({
                                     </div>
                                   </td>
 
-                                  {/* 2. Số lượng trễ KH (Green cell in Excel) */}
-                                  <td className="p-0 border-r border-slate-800 bg-[#008000] col-delayed-green text-white font-bold text-center min-w-[58px] w-[58px]">
+                                  {/* 2. Trễ / Chạy trước KH lũy kế */}
+                                  <td
+                                    className={`p-0 border-r border-slate-800 font-bold text-center min-w-[58px] w-[58px] ${
+                                      priorCarry < 0
+                                        ? "bg-teal-700 text-cyan-100"
+                                        : "bg-[#008000] col-delayed-green text-white"
+                                    }`}
+                                  >
                                     <input
                                       type="number"
-                                      min={0}
-                                      value={delayedWeekly > 0 ? delayedWeekly : ""}
+                                      value={priorCarry !== 0 ? priorCarry : ""}
                                       placeholder="-"
                                       onChange={(e) => {
                                         const raw = e.target.value;
-                                        const parsedVal = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
-                                        handleUpdateItem(item.id, { delayedWeeklyQty: parsedVal });
+                                        if (raw === "") {
+                                          handleUpdateItem(item.id, { delayedWeeklyQty: undefined });
+                                        } else {
+                                          const parsedVal = parseInt(raw, 10);
+                                          if (!Number.isNaN(parsedVal)) {
+                                            handleUpdateItem(item.id, { delayedWeeklyQty: parsedVal });
+                                          }
+                                        }
                                       }}
-                                      className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-emerald-900 focus:outline-none font-bold text-white placeholder-emerald-200/60 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                      title="Số lượng trễ kế hoạch: Cộng dồn kế hoạch chưa hoàn thành trong tháng từ ngày 1 đến hết ngày hôm trước"
+                                      className={`w-full h-full min-h-[26px] bg-transparent text-center focus:outline-none font-bold placeholder-emerald-200/60 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
+                                        priorCarry < 0
+                                          ? "text-cyan-100 focus:bg-teal-900"
+                                          : "text-white focus:bg-emerald-900"
+                                      }`}
+                                      title={
+                                        priorCarry < 0
+                                          ? `Chạy trước KHSX lũy kế đến hết hôm trước: ${Math.abs(priorCarry)} cái (tự trừ vào KHSX hôm nay). Xóa trống để tự động tính lại.`
+                                          : priorCarry > 0
+                                          ? `Trễ KHSX lũy kế đến hết hôm trước: nợ +${priorCarry} cái. Xóa trống để tự động tính lại.`
+                                          : "Lũy kế đến hết hôm trước: Cân bằng (0). Có thể nhập tay hoặc để trống để tự động tính."
+                                      }
                                     />
                                   </td>
 
@@ -579,8 +600,8 @@ export const LoggingTab = ({
                                     {modelActual > 0 ? modelActual : "-"}
                                   </td>
 
-                                  {/* 5. Còn Lại (Số lượng trễ KH + KHSX Ngày - Thực Hiện) */}
-                                  <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title="Còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
+                                  {/* 5. Còn Lại (max(0, Trễ/Trước KH + KHSX Ngày - Thực Hiện)) */}
+                                  <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title={`Còn lại = max(0, (${priorCarry}) + ${dailyTarget} - ${modelActual}) = ${remaining}`}>
                                     {hasPlanOrDelay ? remaining : "-"}
                                   </td>
 
@@ -697,8 +718,8 @@ export const LoggingTab = ({
                             <td className="py-1 px-1.5 text-left sticky left-0 z-20 font-bold whitespace-nowrap text-[11px] bg-slate-100 dark:bg-slate-900 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 min-w-[130px] w-[130px] shadow-sm">
                               Tổng sản lượng (Cái)
                             </td>
-                            <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-slate-700 dark:text-emerald-400 min-w-[58px] w-[58px]">
-                              {displayTotalDelayedQty > 0 ? displayTotalDelayedQty : "-"}
+                            <td className={`py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold min-w-[58px] w-[58px] ${displayTotalDelayedQty < 0 ? "text-teal-500 dark:text-cyan-400" : "text-slate-700 dark:text-emerald-400"}`}>
+                              {displayTotalDelayedQty !== 0 ? displayTotalDelayedQty : "-"}
                             </td>
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-amber-600 dark:text-amber-400 min-w-[56px] w-[56px]">
                               {displayTotalPlanQty > 0 ? displayTotalPlanQty : "-"}
@@ -706,8 +727,8 @@ export const LoggingTab = ({
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-blue-700 dark:text-white min-w-[50px] w-[50px]">
                               {displayTotalActualQty > 0 ? displayTotalActualQty : "-"}
                             </td>
-                            <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-sky-600 dark:text-sky-400 min-w-[50px] w-[50px]" title="Tổng còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
-                              {(displayTotalDelayedQty > 0 || displayTotalPlanQty > 0 || displayTotalActualQty > 0) ? displayTotalRemainingQty : "-"}
+                            <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-sky-600 dark:text-sky-400 min-w-[50px] w-[50px]" title="Tổng còn lại = Tổng cột Còn Lại của từng model">
+                              {(displayTotalDelayedQty !== 0 || displayTotalPlanQty > 0 || displayTotalActualQty > 0) ? displayTotalRemainingQty : "-"}
                             </td>
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 min-w-[44px] w-[44px]">
                               -

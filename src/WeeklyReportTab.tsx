@@ -101,7 +101,7 @@ export const WeeklyReportTab = ({
                           );
                         })}
                         
-                        <th colSpan={3} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX</th>
+                        <th colSpan={4} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX (Lũy kế tuần)</th>
                       </tr>
                       {/* Sub-Header Row */}
                       <tr className="bg-slate-50 text-black border-b border-slate-200">
@@ -111,14 +111,19 @@ export const WeeklyReportTab = ({
                             <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">TT</th>
                           </React.Fragment>
                         ))}
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực tế</th>
-                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch</th>
+                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] text-slate-700 font-bold border-l-2 border-l-slate-300 leading-tight" title="Tổng chênh lệch (Thực tế - Kế hoạch) lũy kế từ các tuần trước. Số âm (ngoặc đơn) = còn nợ từ tuần trước; dấu (+) = chạy vượt từ tuần trước">Nợ / Dư<br/>tuần trước</th>
+                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold leading-tight">KHSX<br/>Tuần</th>
+                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold leading-tight">Tổng<br/>thực tế</th>
+                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50 leading-tight" title="Chênh lệch lũy kế = Nợ/Dư tuần trước + Tổng thực tế tuần - KHSX Tuần">Chênh lệch<br/>(Lũy kế)</th>
                       </tr>
                     </thead>
                     
                     <tbody className="divide-y divide-slate-200">
-                      {weeklyReportData.rows.map((row, idx) => (
+                      {weeklyReportData.rows.map((row, idx) => {
+                        const priorDiff = row.priorDiff || 0;
+                        const weeklyDiff = row.weeklyDiff !== undefined ? row.weeklyDiff : ((row.totalActual || 0) - (row.totalPlan || 0));
+                        const cumDiff = row.diff || 0;
+                        return (
                         <tr key={idx} className="hover:bg-slate-50 transition-colors group">
                           <td className="px-3 py-2 border-r border-slate-200 text-center text-black font-mono sticky left-0 z-10 bg-white group-hover:bg-slate-50">{idx + 1}</td>
                           <td className="px-3 py-2 border-r border-slate-200 text-black font-bold font-mono sticky left-[40px] z-10 bg-white group-hover:bg-slate-50">{row.product.code}</td>
@@ -137,13 +142,47 @@ export const WeeklyReportTab = ({
                             </React.Fragment>
                           ))}
                           
-                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
+                          <td
+                            className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-bold bg-slate-50 border-l-2 border-l-slate-300 ${
+                              priorDiff < 0 ? "!text-rose-600" : priorDiff > 0 ? "!text-emerald-700" : "text-slate-400"
+                            }`}
+                            title={
+                              priorDiff < 0
+                                ? `Tuần trước còn nợ ${Math.abs(priorDiff).toLocaleString()} cái`
+                                : priorDiff > 0
+                                ? `Tuần trước chạy vượt +${priorDiff.toLocaleString()} cái`
+                                : "Tuần trước cân bằng (0)"
+                            }
+                          >
+                            {priorDiff < 0
+                              ? `(${Math.abs(priorDiff).toLocaleString()})`
+                              : priorDiff > 0
+                              ? `+${priorDiff.toLocaleString()}`
+                              : "-"}
+                          </td>
+                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50">{(row.totalPlan || 0).toLocaleString()}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
-                          <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
-                            {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
+                          <td
+                            className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${
+                              cumDiff < 0 ? "!text-rose-600" : cumDiff === 0 ? "!text-emerald-700" : "!text-emerald-700"
+                            }`}
+                            title={`Lũy kế = (${priorDiff}) + ${row.totalActual || 0} - ${row.totalPlan || 0} = ${cumDiff}`}
+                          >
+                            <div>
+                              {cumDiff < 0
+                                ? `(${Math.abs(cumDiff).toLocaleString()})`
+                                : cumDiff === 0
+                                ? "0"
+                                : `+${cumDiff.toLocaleString()}`}
+                            </div>
+                            {priorDiff !== 0 && (
+                              <div className={`text-[9px] font-normal ${weeklyDiff < 0 ? "!text-rose-500" : "!text-emerald-600"}`}>
+                                Tuần: {weeklyDiff < 0 ? `(${Math.abs(weeklyDiff).toLocaleString()})` : weeklyDiff === 0 ? "0" : `+${weeklyDiff.toLocaleString()}`}
+                              </div>
+                            )}
                           </td>
                         </tr>
-                      ))}
+                      );})}
                     </tbody>
 
                     {/* Footer Rows for Totals */}
@@ -159,9 +198,22 @@ export const WeeklyReportTab = ({
                             <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(d.actual || 0).toLocaleString()}</td>
                           </React.Fragment>
                         ))}
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">
+                          {(() => {
+                            const pd = weeklyReportData.grandTotal.priorDiff || 0;
+                            return <span className={pd < 0 ? "!text-rose-600" : pd > 0 ? "!text-emerald-800" : "text-black"}>{pd < 0 ? `(${Math.abs(pd).toLocaleString()})` : pd > 0 ? `+${pd.toLocaleString()}` : "-"}</span>;
+                          })()}
+                        </td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{weeklyReportData.grandTotal.actual?.toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = (weeklyReportData.grandTotal.actual || 0) - (weeklyReportData.grandTotal.plan || 0); return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs">
+                          {(() => {
+                            const diff = weeklyReportData.grandTotal.cumulativeDiff !== undefined
+                              ? weeklyReportData.grandTotal.cumulativeDiff
+                              : (weeklyReportData.grandTotal.actual || 0) - (weeklyReportData.grandTotal.plan || 0);
+                            return <span className={diff < 0 ? "!text-rose-600" : "!text-emerald-800"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "0" : `+${diff.toLocaleString()}`}</span>;
+                          })()}
+                        </td>
                       </tr>
 
                       {/* Converted Total */}
@@ -175,9 +227,22 @@ export const WeeklyReportTab = ({
                             <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((d.actualEq || 0).toFixed(2)).toLocaleString()}</td>
                           </React.Fragment>
                         ))}
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">
+                          {(() => {
+                            const pdEq = Number((weeklyReportData.grandTotal.priorDiffEq || 0).toFixed(2));
+                            return <span className={pdEq < 0 ? "!text-rose-600" : pdEq > 0 ? "!text-emerald-800" : "text-black"}>{pdEq < 0 ? `(${Math.abs(pdEq).toLocaleString()})` : pdEq > 0 ? `+${pdEq.toLocaleString()}` : "-"}</span>;
+                          })()}
+                        </td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = Number(((weeklyReportData.grandTotal.actualEq || 0) - (weeklyReportData.grandTotal.planEq || 0)).toFixed(2)); return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs">
+                          {(() => {
+                            const diff = Number((weeklyReportData.grandTotal.cumulativeDiffEq !== undefined
+                              ? weeklyReportData.grandTotal.cumulativeDiffEq
+                              : (weeklyReportData.grandTotal.actualEq || 0) - (weeklyReportData.grandTotal.planEq || 0)).toFixed(2));
+                            return <span className={diff < 0 ? "!text-rose-600" : "!text-emerald-800"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "0" : `+${diff.toLocaleString()}`}</span>;
+                          })()}
+                        </td>
                       </tr>
 
                       {/* Workers Total */}
@@ -192,6 +257,7 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">-</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">{weeklyReportData.grandTotal.workers ? Number(weeklyReportData.grandTotal.workers.toFixed(2)).toLocaleString() : "-"}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">-</td>
                       </tr>
@@ -213,6 +279,7 @@ export const WeeklyReportTab = ({
                           );
                         })}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">-</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs font-black">
                           {/* Use weekly calculation logic */}
                           {(() => {
@@ -242,6 +309,7 @@ export const WeeklyReportTab = ({
                           );
                         })}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !bg-[#a4c2f4]">-</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs font-bold !bg-[#a4c2f4]">
                           {(() => {
                             const totalMandays = weeklyReportData.grandTotal.workers;
@@ -284,21 +352,32 @@ export const WeeklyReportTab = ({
                       </div>
                     </div>
 
-                    <div className="pt-4 space-y-2 text-xs">
+                    <div className="p-3 bg-slate-950/60 rounded-lg border border-slate-800/80 space-y-1.5 text-xs">
                       <div className="flex justify-between items-center text-slate-400">
-                        <span>Trạng thái tuần:</span>
+                        <span>Lũy kế đến hết W{selectedReportWeek} (chưa QĐ):</span>
+                        <span className="font-mono font-bold text-slate-200">
+                          {((weeklyReportData.grandTotal.priorActual || 0) + (weeklyReportData.grandTotal.actual || 0)).toLocaleString()} / {((weeklyReportData.grandTotal.priorPlan || 0) + (weeklyReportData.grandTotal.plan || 0)).toLocaleString()} cái
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center text-slate-400">
+                        <span>Chênh lệch lũy kế:</span>
+                        {(() => {
+                          const cumDiff = weeklyReportData.grandTotal.cumulativeDiff || 0;
+                          return (
+                            <span className={`font-mono font-black ${cumDiff < 0 ? "text-rose-400" : "text-emerald-400"}`}>
+                              {cumDiff < 0 ? `Nợ (${Math.abs(cumDiff).toLocaleString()}) cái` : cumDiff === 0 ? "0 cái (Cân bằng)" : `Vượt +${cumDiff.toLocaleString()} cái`}
+                            </span>
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    <div className="pt-2 space-y-2 text-xs">
+                      <div className="flex justify-between items-center text-slate-400">
+                        <span>Trạng thái lũy kế tuần:</span>
                         {(() => {
                           const data = weeklyReportData as any;
-                          const lastDayWithDataIndex = [...data.dayTotals].reverse().findIndex((d: any) => d.actualEq > 0);
-                          const lastIndex = lastDayWithDataIndex === -1 ? -1 : data.dayTotals.length - 1 - lastDayWithDataIndex;
-                          
                           const isCumulativeAchieved = data.cumulativeActualEq >= data.cumulativePlanEq && data.cumulativePlanEq > 0;
-                          const isTodayAchieved = lastIndex >= 0 ? data.dayTotals[lastIndex].actualEq >= data.dayTotals[lastIndex].planEq : false;
-                          
-                          // Cumulative failure overrides today's success
-                          // If cumulative is achieved, but today failed, we still show ĐẠT (on track) 
-                          // unless today's achievement is the primary indicator user wants.
-                          // Based on "ngày đạt thì tuần đạt", but "lũy kế không đạt thì chưa đạt":
                           const status = isCumulativeAchieved ? "ĐẠT KẾ HOẠCH" : "CHƯA ĐẠT KẾ HOẠCH";
                           const color = isCumulativeAchieved ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-500";
                           

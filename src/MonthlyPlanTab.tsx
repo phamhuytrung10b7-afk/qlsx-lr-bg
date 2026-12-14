@@ -244,7 +244,22 @@ export const MonthlyPlanTab = ({
                         Lọc theo Ngày
                       </button>
                       <button
-                        onClick={() => setExecutionFilterType("WEEK")}
+                        onClick={() => {
+                          setExecutionFilterType("WEEK");
+                          const [yStr, mStr] = formDate.split("-");
+                          const stdWeeksInMonth = getStandardYearWeeks(Number(yStr)).filter((w) =>
+                            w.days.some((d) => d.monthNum === Number(mStr))
+                          );
+                          if (
+                            stdWeeksInMonth.length > 0 &&
+                            !stdWeeksInMonth.some((w) => w.id === executionFilterWeek)
+                          ) {
+                            const matchingToday = stdWeeksInMonth.find((w) =>
+                              w.days.some((d) => d.dateStr === formDate)
+                            );
+                            setExecutionFilterWeek((matchingToday || stdWeeksInMonth[0]).id);
+                          }
+                        }}
                         className={`px-3 py-1 rounded text-xs font-bold font-mono transition-all duration-200 ${
                           executionFilterType === "WEEK"
                             ? "bg-rose-600 text-white shadow-md"
@@ -294,7 +309,9 @@ export const MonthlyPlanTab = ({
                         >
                           {(() => {
                             const [year, month] = formDate.split("-");
-                            const customWeeks = getWeeksInMonth(Number(year), Number(month));
+                            const customWeeks = getStandardYearWeeks(Number(year)).filter((w) =>
+                              w.days.some((d) => d.monthNum === Number(month))
+                            );
                             return customWeeks.map(item => (
                               <option key={item.id} value={item.id}>{item.label}</option>
                             ));
@@ -312,14 +329,16 @@ export const MonthlyPlanTab = ({
                     const totalPlanEq = monthlyPlanExecution.reduce((sum, item) => sum + (Number(item.planEqQty) || 0), 0);
                     const totalActual = monthlyPlanExecution.reduce((sum, item) => sum + (Number(item.actualQty) || 0), 0);
                     const totalActualEq = monthlyPlanExecution.reduce((sum, item) => sum + (Number(item.actualEqQty) || 0), 0);
+                    const totalCumPlan = monthlyPlanExecution.reduce((sum, item) => sum + (Number(item.cumPlanQty ?? item.planQty) || 0), 0);
+                    const totalCumActual = monthlyPlanExecution.reduce((sum, item) => sum + (Number(item.cumActualQty ?? item.actualQty) || 0), 0);
                     const overallPercent = totalPlan > 0 && Number.isFinite(totalActual / totalPlan) 
                       ? Number(((totalActual / totalPlan) * 100).toFixed(1)) 
                       : (totalActual > 0 ? 100 : 0);
                     const diffSum = totalActual - totalPlan;
+                    const cumDiffSum = totalCumActual - totalCumPlan;
 
-                    const [year, month] = formDate.split("-");
-                    const daysInMonth = new Date(Number(year), Number(month), 0).getDate();
-                    const yearWeeks = getYearWeeks(Number(year));
+                    const [year] = formDate.split("-");
+                    const yearWeeks = getStandardYearWeeks(Number(year));
                     const selectedWeekObj = yearWeeks.find(w => w.id === executionFilterWeek) || yearWeeks[0];
                     const weekLabelPart = selectedWeekObj ? selectedWeekObj.label : `Tuần ${executionFilterWeek}`;
 
@@ -337,6 +356,7 @@ export const MonthlyPlanTab = ({
 
                     const safePercent = Number.isFinite(overallPercent) ? overallPercent : 0;
                     const safeDiff = Number.isFinite(diffSum) ? diffSum : 0;
+                    const safeCumDiff = Number.isFinite(cumDiffSum) ? cumDiffSum : 0;
 
                     return (
                       <>
@@ -345,7 +365,9 @@ export const MonthlyPlanTab = ({
                           <div className="text-lg font-black text-white mt-1 font-mono">
                             {(totalPlan || 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal font-sans">SP</span>
                           </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Quy đổi: {Math.round(totalPlanEq || 0).toLocaleString()} SP</div>
+                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                            Quy đổi: {Math.round(totalPlanEq || 0).toLocaleString()} SP • Lũy kế KH: {totalCumPlan.toLocaleString()}
+                          </div>
                         </div>
 
                         <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
@@ -353,7 +375,9 @@ export const MonthlyPlanTab = ({
                           <div className="text-lg font-black text-emerald-400 mt-1 font-mono">
                             {(totalActual || 0).toLocaleString()} <span className="text-xs text-emerald-500 font-normal font-sans">SP</span>
                           </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Quy đổi: {Math.round(totalActualEq || 0).toLocaleString()} SP</div>
+                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                            Quy đổi: {Math.round(totalActualEq || 0).toLocaleString()} SP • Lũy kế TT: {totalCumActual.toLocaleString()}
+                          </div>
                         </div>
 
                         <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
@@ -370,11 +394,13 @@ export const MonthlyPlanTab = ({
                         </div>
 
                         <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
-                          <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">Hao Hụt / Vượt Tiến Độ</div>
-                          <div className={`text-lg font-black mt-1 font-mono ${safeDiff >= 0 ? "text-emerald-400" : "text-rose-450"}`}>
-                            {safeDiff >= 0 ? `+${safeDiff.toLocaleString()}` : safeDiff.toLocaleString()} <span className="text-xs font-normal font-sans text-slate-400">SP</span>
+                          <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">Chênh Lệch Lũy Kế / Trong Kỳ</div>
+                          <div className={`text-lg font-black mt-1 font-mono ${safeCumDiff >= 0 ? "text-emerald-400" : "text-rose-450"}`}>
+                            {safeCumDiff > 0 ? `+${safeCumDiff.toLocaleString()}` : safeCumDiff === 0 ? "0" : `(${Math.abs(safeCumDiff).toLocaleString()})`} <span className="text-xs font-normal font-sans text-slate-400">SP</span>
                           </div>
-                          <div className="text-[10px] text-slate-500 mt-0.5 font-sans">So với chỉ tiêu ban đầu</div>
+                          <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
+                            Trong kỳ: {safeDiff > 0 ? `+${safeDiff.toLocaleString()}` : safeDiff === 0 ? "0" : `(${Math.abs(safeDiff).toLocaleString()})`} SP
+                          </div>
                         </div>
                       </>
                     );
@@ -390,22 +416,26 @@ export const MonthlyPlanTab = ({
                         <th className="py-3 px-4 font-semibold">Tên sản phẩm</th>
                         <th className="py-3 px-4 font-semibold text-center">Phân xưởng</th>
                         <th className="py-3 px-4 text-right font-semibold">Hệ số QĐ</th>
+                        <th className="py-3 px-4 text-right font-semibold" title="Âm (ngoặc đơn) = còn nợ từ kỳ trước; Dương (+) = chạy vượt từ kỳ trước">Nợ/Dư kỳ trước</th>
                         <th className="py-3 px-4 text-right font-semibold">Kế hoạch (SP)</th>
                         <th className="py-3 px-4 text-right font-semibold">Thực tế (SP)</th>
-                        <th className="py-3 px-4 text-right font-semibold">Chênh lệch</th>
+                        <th className="py-3 px-4 text-right font-semibold" title="Chênh lệch lũy kế = Nợ/Dư kỳ trước + Thực tế - Kế hoạch">Chênh lệch lũy kế</th>
                         <th className="py-3 px-4 font-semibold">Tiến độ hoàn thành</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-850 bg-slate-950/20">
                       {monthlyPlanExecution.length === 0 ? (
                         <tr key="empty-monthly-execution">
-                          <td colSpan={8} className="py-12 text-center text-slate-500 italic font-sans bg-slate-950/40">
+                          <td colSpan={9} className="py-12 text-center text-slate-500 italic font-sans bg-slate-950/40">
                             Không có dữ liệu kế hoạch hoặc sản xuất thực tế nào trong tháng này để theo dõi.
                           </td>
                         </tr>
                       ) : (
                         monthlyPlanExecution.map((item) => {
-                          const isSuccess = item.progressPercent >= 100;
+                          const priorDiff = Number(item.priorDiffQty) || 0;
+                          const cumDiff = item.cumDiffQty !== undefined ? Number(item.cumDiffQty) : (Number(item.diffQty) || 0);
+                          const effectivePct = item.cumProgressPercent !== undefined ? item.cumProgressPercent : item.progressPercent;
+                          const isSuccess = cumDiff >= 0 && ((item.cumPlanQty ?? item.planQty) > 0 || (item.cumActualQty ?? item.actualQty) > 0);
                           return (
                             <tr key={item.product.id} className="hover:bg-slate-900/40 transition">
                               <td className="py-3 px-4 font-mono font-bold text-slate-200 sticky left-0 bg-slate-950 z-10">
@@ -426,6 +456,11 @@ export const MonthlyPlanTab = ({
                               <td className="py-3 px-4 text-right font-mono text-slate-400">
                                 {item.product.factor}
                               </td>
+                              <td className={`py-3 px-4 text-right font-mono font-bold ${
+                                priorDiff < 0 ? "text-rose-400" : priorDiff > 0 ? "text-emerald-400" : "text-slate-500"
+                              }`}>
+                                {priorDiff < 0 ? `(${Math.abs(priorDiff).toLocaleString()})` : priorDiff > 0 ? `+${priorDiff.toLocaleString()}` : "-"}
+                              </td>
                               <td className="py-3 px-4 text-right font-mono font-bold text-white">
                                 {(item.planQty || 0).toLocaleString()}
                                 <div className="text-[10px] text-slate-500 font-normal font-sans">
@@ -439,9 +474,16 @@ export const MonthlyPlanTab = ({
                                 </div>
                               </td>
                               <td className={`py-3 px-4 text-right font-mono font-bold ${
-                                item.diffQty >= 0 ? "text-emerald-500" : "text-rose-400"
+                                cumDiff >= 0 ? "text-emerald-400" : "text-rose-400"
                               }`}>
-                                {item.diffQty >= 0 ? `+${(item.diffQty || 0).toLocaleString()}` : (item.diffQty || 0).toLocaleString()}
+                                <div>
+                                  {cumDiff > 0 ? `+${cumDiff.toLocaleString()}` : cumDiff === 0 ? "0" : `(${Math.abs(cumDiff).toLocaleString()})`}
+                                </div>
+                                {priorDiff !== 0 && (
+                                  <div className="text-[10px] text-slate-500 font-normal font-sans">
+                                    Kỳ: {item.diffQty > 0 ? `+${item.diffQty.toLocaleString()}` : item.diffQty === 0 ? "0" : `(${Math.abs(item.diffQty).toLocaleString()})`}
+                                  </div>
+                                )}
                               </td>
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-3">
@@ -450,17 +492,17 @@ export const MonthlyPlanTab = ({
                                       className={`h-2 rounded-full transition-all duration-300 ${
                                         isSuccess ? "bg-emerald-500" : "bg-rose-500"
                                       }`}
-                                      style={{ width: `${Math.min(100, Math.max(0, Number.isFinite(item.progressPercent) ? item.progressPercent : 0))}%` }}
+                                      style={{ width: `${Math.min(100, Math.max(0, Number.isFinite(effectivePct) ? effectivePct : 0))}%` }}
                                     />
                                   </div>
                                   <span className={`font-mono text-xs font-bold min-w-[45px] ${
                                     isSuccess ? "text-emerald-400" : "text-rose-400"
                                   }`}>
-                                    {Number.isFinite(item.progressPercent) ? item.progressPercent : 0}%
+                                    {Number.isFinite(effectivePct) ? effectivePct : 0}%
                                   </span>
                                   {isSuccess ? (
                                     <CheckCircle className="w-4 h-4 text-emerald-500 inline-block" />
-                                  ) : item.planQty > 0 ? (
+                                  ) : (item.cumPlanQty ?? item.planQty) > 0 ? (
                                     <AlertCircle className="w-4 h-4 text-rose-500/80 inline-block" />
                                   ) : (
                                     <span className="w-4 h-4 inline-block" />
