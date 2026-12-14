@@ -2766,12 +2766,6 @@ export function useAppLogic() {
           for (let d = 1; d <= 31; d++) {
             planQty += getPlanQtyForProductDay(monthlyPlan, currentYearMonth, product.id, d, products);
           }
-          for (let m = 1; m < selectedMonth; m++) {
-            const pYm = `${selectedYear}-${String(m).padStart(2, "0")}`;
-            for (let d = 1; d <= 31; d++) {
-              priorPlanQty += getPlanQtyForProductDay(monthlyPlan, pYm, product.id, d, products);
-            }
-          }
         } else if (executionFilterType === "DAY") {
           planQty = getPlanQtyForProductDay(
             monthlyPlan,
@@ -2788,28 +2782,21 @@ export function useAppLogic() {
             const dYm = d.dateStr.slice(0, 7);
             planQty += getPlanQtyForProductDay(monthlyPlan, dYm, product.id, d.dayNum, products);
           });
+          const firstWeekDate = selectedWeekObj.days[0]?.dateStr || "";
           yearWeeks
-            .filter((w) => w.id < selectedWeekObj.id)
-            .forEach((w) => {
-              w.days.forEach((d) => {
-                const dYm = d.dateStr.slice(0, 7);
-                priorPlanQty += getPlanQtyForProductDay(monthlyPlan, dYm, product.id, d.dayNum, products);
-              });
+            .flatMap((w) => w.days)
+            .filter((d) => d.dateStr.startsWith(currentYearMonth) && d.dateStr < firstWeekDate)
+            .forEach((d) => {
+              priorPlanQty += getPlanQtyForProductDay(monthlyPlan, currentYearMonth, product.id, d.dayNum, products);
             });
         }
 
-        const yearPrefix = `${selectedYear}-`;
         productionLogs.forEach((l) => {
           if (!l.date || !isSameProduct(l.productId, product.id, products)) return;
           const logActual = calculateModelTotalActual(l.hourlyActuals) || Number(l.actualUnits) || 0;
           if (executionFilterType === "MONTH") {
             if (l.date.startsWith(currentYearMonth)) {
               actualQty += logActual;
-            } else if (l.date.startsWith(yearPrefix)) {
-              const logMonth = parseInt(l.date.split("-")[1], 10);
-              if (!isNaN(logMonth) && logMonth < selectedMonth) {
-                priorActualQty += logActual;
-              }
             }
           } else if (executionFilterType === "DAY") {
             const targetDate = `${currentYearMonth}-${String(executionFilterDay).padStart(2, "0")}`;
@@ -2825,7 +2812,7 @@ export function useAppLogic() {
             if (selectedWeekObj.days.some((d) => d.dateStr === l.date)) {
               actualQty += logActual;
             } else if (
-              l.date.startsWith(yearPrefix) &&
+              l.date.startsWith(currentYearMonth) &&
               selectedWeekObj.days[0] &&
               l.date < selectedWeekObj.days[0].dateStr
             ) {
@@ -3733,6 +3720,7 @@ export function useAppLogic() {
       rec["Tổng TT Tuần"] = r.totalActual;
       rec["Chênh Lệch Tuần"] = r.weeklyDiff;
       rec["Chênh Lệch Lũy Kế"] = r.diff;
+      rec["Ngày Bù Tuần Sau"] = r.nextWeekMakeup?.summaryText || r.currentWeekMakeup?.summaryText || "";
       return rec;
     });
     const ws = XLSX.utils.json_to_sheet(rows);

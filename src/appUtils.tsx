@@ -703,20 +703,9 @@ export function computePrevDayNetBalanceFromState(
   const curDay = parseInt(parts[2], 10);
   if (isNaN(curDay) || curDay <= 1) return 0;
 
-  const hasMonthlyPlanEntry = Boolean(findMonthlyPlanEntryKey(monthlyPlan?.[ym], productId, prodList));
-
   let cumPlan = 0;
   for (let d = 1; d < curDay; d++) {
-    const mPlan = getPlanQtyForProductDay(monthlyPlan, ym, productId, d, prodList);
-    if (hasMonthlyPlanEntry || mPlan > 0) {
-      cumPlan += mPlan;
-    } else {
-      const targetDate = `${ym}-${String(d).padStart(2, "0")}`;
-      const logPlan = (productionLogs || [])
-        .filter((l) => l.date === targetDate && isSameProduct(l.productId, productId, prodList))
-        .reduce((s, l) => s + (Number(l.dailyPlan) || 0), 0);
-      cumPlan += logPlan;
-    }
+    cumPlan += getPlanQtyForProductDay(monthlyPlan, ym, productId, d, prodList);
   }
 
   let cumActual = 0;
@@ -729,7 +718,7 @@ export function computePrevDayNetBalanceFromState(
     }
   });
 
-  // Dương (+) = Trễ/nợ KH từ các ngày trước; Âm (-) = Đã chạy trước KH từ các ngày trước
+  // Dương (+) = Trễ/nợ KH từ các ngày trước trong tháng; Âm (-) = Đã chạy trước KH trong tháng
   return cumPlan - cumActual;
 }
 
@@ -996,6 +985,73 @@ export function mergePlanIntoFormItems(params: {
   return areFormModelItemsEquivalent(prevItems, deduped) ? prevItems : deduped;
 }
 
+export interface MakeupDayDetail {
+  dateStr: string;
+  dateLabel: string;
+  qty: number;
+}
+
+function traceDebtMakeupDates(params: {
+  initialDebtDiff: number; // < 0 (VD: -100)
+  daysToScan: { dateStr: string; dayNum: number; monthNum: number }[];
+  getPlan: (dateStr: string, dayNum: number) => number;
+  getActual: (dateStr: string) => number;
+}): {
+  details: MakeupDayDetail[];
+  totalMadeUp: number;
+  isFullyMadeUp: boolean;
+  remainingDebt: number;
+  summaryText: string;
+} {
+  const { initialDebtDiff, daysToScan, getPlan, getActual } = params;
+  if (initialDebtDiff >= 0 || !daysToScan || daysToScan.length === 0) {
+    return {
+      details: [],
+      totalMadeUp: 0,
+      isFullyMadeUp: false,
+      remainingDebt: Math.max(0, -initialDebtDiff),
+      summaryText: "",
+    };
+  }
+
+  let runningBal = initialDebtDiff; // Âm (-) = đang nợ
+  const details: MakeupDayDetail[] = [];
+
+  for (const d of daysToScan) {
+    if (runningBal >= 0) break;
+    const plan = getPlan(d.dateStr, d.dayNum);
+    const actual = getActual(d.dateStr);
+    const delta = actual - plan;
+    if (delta > 0) {
+      const applied = Math.min(Math.abs(runningBal), delta);
+      if (applied > 0) {
+        details.push({
+          dateStr: d.dateStr,
+          dateLabel: `${String(d.dayNum).padStart(2, "0")}/${String(d.monthNum).padStart(2, "0")}`,
+          qty: applied,
+        });
+      }
+    }
+    runningBal += delta;
+  }
+
+  const totalMadeUp = details.reduce((s, item) => s + item.qty, 0);
+  const isFullyMadeUp = runningBal >= 0 && totalMadeUp > 0;
+  const remainingDebt = runningBal < 0 ? Math.abs(runningBal) : 0;
+
+  let summaryText = "";
+  if (details.length === 1 && isFullyMadeUp) {
+    summaryText = `Bù đủ ngày ${details[0].dateLabel}`;
+  } else if (details.length > 0) {
+    const parts = details.map((x) => `${x.dateLabel} (+${x.qty.toLocaleString()})`).join(", ");
+    summaryText = isFullyMadeUp
+      ? `Bù đủ: ${parts}`
+      : `Đã bù ${parts} (còn nợ ${remainingDebt.toLocaleString()})`;
+  }
+
+  return { details, totalMadeUp, isFullyMadeUp, remainingDebt, summaryText };
+}
+
 export function computeWeeklyReportData(params: {
   selectedYear: number;
   selectedReportWeek: number;
@@ -1016,13 +1072,37 @@ export function computeWeeklyReportData(params: {
   const weeks = getStandardYearWeeks(selectedYear);
   const weekObj = weeks.find((w) => w.id === selectedReportWeek) || weeks[0];
   const days = weekObj?.days || [];
-  const priorDays = weeks.filter((w) => w.id < (weekObj?.id || 1)).flatMap((w) => w.days);
+
+  // Xác định tháng chính của tuần được chọn (tháng chiếm đa số ngày trong tuần, VD W49: 30/11-06/12 -> 2026-12)
+  const monthCounts = new Map<string, number>();
+  days.forEach((d) => {
+    const ym = d.dateStr.slice(0, 7);
+    monthCounts.set(ym, (monthCounts.get(ym) || 0) + 1);
+  });
+  let reportYm = `${selectedYear}-01`;
+  let maxCount = -1;
+  monthCounts.forEach((cnt, ym) => {
+    if (cnt > maxCount) {
+      maxCount = cnt;
+      reportYm = ym;
+    }
+  });
+
+  // Tháng nào tháng đấy: chỉ lấy các ngày trước tuần đang xem TRONG CÙNG THÁNG reportYm
+  const firstDayDateStr = days[0]?.dateStr || "";
+  const priorDays = weeks
+    .flatMap((w) => w.days)
+    .filter((d) => d.dateStr.startsWith(reportYm) && d.dateStr < firstDayDateStr);
+
+  // Các ngày tuần kế tiếp trong cùng tháng (để kiểm tra xem nợ tuần này có được bù ở tuần sau không & ghi rõ ngày nào bù)
+  const nextWeekObj = weeks.find((w) => w.id === (weekObj?.id || 0) + 1);
+  const nextWeekDays = (nextWeekObj?.days || []).filter((d) => d.dateStr.startsWith(reportYm));
 
   const filteredProds = deduplicateProductDefinitions(products || []).filter(
     (p: any) => filterDivision === "ALL" || p.group === filterDivision
   );
 
-  // Lập chỉ mục nhật ký theo ngày O(N) để tránh lặp lồng nhau qua nhiều tuần
+  // Lập chỉ mục nhật ký theo ngày O(N) để tránh lặp lồng nhau
   const logsByDate = new Map<string, typeof productionLogs>();
   (productionLogs || []).forEach((l) => {
     if (!l?.date) return;
@@ -1046,20 +1126,10 @@ export function computeWeeklyReportData(params: {
     return sum;
   };
 
+  // Lấy kế hoạch chuẩn theo tab KHSX Tháng
   const getProductPlanOnDate = (dateStr: string, dayNum: number, productId: string): number => {
     const ym = dateStr.slice(0, 7);
-    const hasEntry = Boolean(findMonthlyPlanEntryKey(monthlyPlan?.[ym], productId, products));
-    const mPlan = getPlanQtyForProductDay(monthlyPlan, ym, productId, dayNum, products);
-    if (hasEntry || mPlan > 0) return mPlan;
-    const dayLogs = logsByDate.get(dateStr);
-    if (!dayLogs || dayLogs.length === 0) return 0;
-    let sum = 0;
-    for (const l of dayLogs) {
-      if (isSameProduct(l.productId, productId, products)) {
-        sum += Number(l.dailyPlan) || 0;
-      }
-    }
-    return sum;
+    return getPlanQtyForProductDay(monthlyPlan, ym, productId, dayNum, products);
   };
 
   const rows = filteredProds
@@ -1070,7 +1140,7 @@ export function computeWeeklyReportData(params: {
         priorPlan += getProductPlanOnDate(pDay.dateStr, pDay.dayNum, product.id);
         priorActual += getProductActualOnDate(pDay.dateStr, product.id);
       }
-      // Âm (-) = tuần trước đang nợ (VD: (100)); Dương (+) = tuần trước đang dư/chạy vượt
+      // Tháng nào tháng đấy: Âm (-) = các tuần trước trong tháng đang nợ; Dương (+) = chạy vượt trong tháng
       const priorDiff = priorActual - priorPlan;
 
       let totalPlan = 0;
@@ -1086,6 +1156,22 @@ export function computeWeeklyReportData(params: {
       const weeklyDiff = totalActual - totalPlan;
       const diff = priorDiff + weeklyDiff;
 
+      // Nếu cuối tuần này vẫn còn nợ (diff < 0), kiểm tra tuần kế tiếp có ngày nào bù không
+      const nextWeekMakeup = traceDebtMakeupDates({
+        initialDebtDiff: diff,
+        daysToScan: nextWeekDays,
+        getPlan: (ds, dn) => getProductPlanOnDate(ds, dn, product.id),
+        getActual: (ds) => getProductActualOnDate(ds, product.id),
+      });
+
+      // Nếu đầu tuần này nhận nợ từ tuần trước (priorDiff < 0), ghi lại ngày trong tuần này đã bù nợ
+      const currentWeekMakeup = traceDebtMakeupDates({
+        initialDebtDiff: priorDiff,
+        daysToScan: days.filter((d) => d.dateStr.startsWith(reportYm)),
+        getPlan: (ds, dn) => getProductPlanOnDate(ds, dn, product.id),
+        getActual: (ds) => getProductActualOnDate(ds, product.id),
+      });
+
       return {
         product,
         dayData,
@@ -1096,6 +1182,8 @@ export function computeWeeklyReportData(params: {
         totalActual,
         weeklyDiff,
         diff,
+        nextWeekMakeup,
+        currentWeekMakeup,
       };
     })
     .filter((r) => r.totalPlan > 0 || r.totalActual > 0 || r.priorDiff !== 0);
@@ -1175,7 +1263,9 @@ export function computeWeeklyReportData(params: {
   };
 
   return {
+    reportYm,
     weekObj,
+    nextWeekObj,
     rows,
     dayTotals,
     grandTotal,

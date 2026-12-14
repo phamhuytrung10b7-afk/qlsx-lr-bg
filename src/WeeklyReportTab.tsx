@@ -111,10 +111,10 @@ export const WeeklyReportTab = ({
                             <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">TT</th>
                           </React.Fragment>
                         ))}
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] text-slate-700 font-bold border-l-2 border-l-slate-300 leading-tight" title="Tổng chênh lệch (Thực tế - Kế hoạch) lũy kế từ các tuần trước. Số âm (ngoặc đơn) = còn nợ từ tuần trước; dấu (+) = chạy vượt từ tuần trước">Nợ / Dư<br/>tuần trước</th>
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold leading-tight">KHSX<br/>Tuần</th>
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold leading-tight">Tổng<br/>thực tế</th>
-                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50 leading-tight" title="Chênh lệch lũy kế = Nợ/Dư tuần trước + Tổng thực tế tuần - KHSX Tuần">Chênh lệch<br/>(Lũy kế)</th>
+                        <th className="px-2.5 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] text-slate-700 font-bold border-l-2 border-l-slate-300 leading-tight min-w-[82px] whitespace-nowrap" title="Nợ / Dư từ các tuần trước TRONG CÙNG THÁNG (tính theo tab KHSX Tháng). Số âm (ngoặc đơn) = còn nợ từ tuần trước trong tháng; dấu (+) = chạy vượt trong tháng">Nợ / Dư<br/>tuần trước</th>
+                        <th className="px-2.5 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold leading-tight min-w-[66px] whitespace-nowrap">KHSX<br/>Tuần</th>
+                        <th className="px-2.5 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold leading-tight min-w-[70px] whitespace-nowrap">Tổng<br/>thực tế</th>
+                        <th className="px-2.5 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50 leading-tight min-w-[100px] whitespace-nowrap" title="Chênh lệch lũy kế trong tháng = Nợ/Dư tuần trước + Tổng thực tế tuần - KHSX Tuần. Nếu tuần sau có sản xuất bù sẽ ghi rõ ngày bù.">Chênh lệch<br/>(Lũy kế)</th>
                       </tr>
                     </thead>
                     
@@ -166,7 +166,7 @@ export const WeeklyReportTab = ({
                             className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${
                               cumDiff < 0 ? "!text-rose-600" : cumDiff === 0 ? "!text-emerald-700" : "!text-emerald-700"
                             }`}
-                            title={`Lũy kế = (${priorDiff}) + ${row.totalActual || 0} - ${row.totalPlan || 0} = ${cumDiff}`}
+                            title={`Lũy kế tháng = (${priorDiff}) + ${row.totalActual || 0} - ${row.totalPlan || 0} = ${cumDiff}`}
                           >
                             <div>
                               {cumDiff < 0
@@ -178,6 +178,26 @@ export const WeeklyReportTab = ({
                             {priorDiff !== 0 && (
                               <div className={`text-[9px] font-normal ${weeklyDiff < 0 ? "!text-rose-500" : "!text-emerald-600"}`}>
                                 Tuần: {weeklyDiff < 0 ? `(${Math.abs(weeklyDiff).toLocaleString()})` : weeklyDiff === 0 ? "0" : `+${weeklyDiff.toLocaleString()}`}
+                              </div>
+                            )}
+                            {cumDiff < 0 && row.nextWeekMakeup?.summaryText && (
+                              <div
+                                className={`mt-0.5 inline-block px-1.5 py-0.5 rounded text-[9px] font-sans font-bold whitespace-nowrap ${
+                                  row.nextWeekMakeup.isFullyMadeUp
+                                    ? "bg-emerald-100 !text-emerald-800 border border-emerald-300"
+                                    : "bg-amber-100 !text-amber-800 border border-amber-300"
+                                }`}
+                                title={`Tuần sau (W${weeklyReportData.nextWeekObj?.id || selectedReportWeek + 1}): ${row.nextWeekMakeup.summaryText}`}
+                              >
+                                {row.nextWeekMakeup.summaryText}
+                              </div>
+                            )}
+                            {priorDiff < 0 && row.currentWeekMakeup?.summaryText && (
+                              <div
+                                className="mt-0.5 inline-block px-1.5 py-0.5 rounded text-[9px] font-sans font-bold whitespace-nowrap bg-sky-100 !text-sky-800 border border-sky-300"
+                                title={`Bù nợ tuần trước trong tuần này: ${row.currentWeekMakeup.summaryText}`}
+                              >
+                                {row.currentWeekMakeup.summaryText}
                               </div>
                             )}
                           </td>
@@ -354,7 +374,7 @@ export const WeeklyReportTab = ({
 
                     <div className="p-3 bg-slate-950/60 rounded-lg border border-slate-800/80 space-y-1.5 text-xs">
                       <div className="flex justify-between items-center text-slate-400">
-                        <span>Lũy kế đến hết W{selectedReportWeek} (chưa QĐ):</span>
+                        <span>Lũy kế tháng {weeklyReportData.reportYm?.split("-")[1] || ""} đến W{selectedReportWeek}:</span>
                         <span className="font-mono font-bold text-slate-200">
                           {((weeklyReportData.grandTotal.priorActual || 0) + (weeklyReportData.grandTotal.actual || 0)).toLocaleString()} / {((weeklyReportData.grandTotal.priorPlan || 0) + (weeklyReportData.grandTotal.plan || 0)).toLocaleString()} cái
                         </span>
